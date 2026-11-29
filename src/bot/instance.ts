@@ -37,6 +37,7 @@ import {
   type VoiceDuckingConfig,
 } from "../data/config.js";
 import type { JellyfinPlaybackReporter } from "../music/jellyfin.js";
+import type { SubsonicProvider } from "../music/subsonic.js";
 import { BotProfileManager } from "./profile.js";
 import type { AvatarStore } from "../data/avatars.js";
 import {
@@ -127,6 +128,7 @@ export interface BotInstanceOptions {
   kugouProvider?: MusicProvider;
   spotifyProvider?: MusicProvider;
   jellyfinProvider?: MusicProvider;
+  subsonicProvider?: SubsonicProvider;
   database: BotDatabase;
   config: BotConfig;
   logger: Logger;
@@ -206,6 +208,7 @@ export class BotInstance extends EventEmitter {
   private kugouProvider: MusicProvider;
   private spotifyProvider: MusicProvider;
   private jellyfinProvider: MusicProvider;
+  private subsonicProvider?: SubsonicProvider;
   private database: BotDatabase;
   private config: BotConfig;
   private logger: Logger;
@@ -265,6 +268,7 @@ export class BotInstance extends EventEmitter {
     this.kugouProvider = options.kugouProvider ?? options.neteaseProvider;
     this.spotifyProvider = options.spotifyProvider ?? options.neteaseProvider;
     this.jellyfinProvider = options.jellyfinProvider ?? options.neteaseProvider;
+    this.subsonicProvider = options.subsonicProvider;
     this.database = options.database;
     this.config = options.config;
     this.logger = options.logger.child({ botId: this.id });
@@ -349,6 +353,7 @@ export class BotInstance extends EventEmitter {
       this.logger,
       profileConfig,
       options.tsOptions.nickname,
+      (coverUrl) => this.subsonicProvider?.getProfileCover(coverUrl),
     );
 
     // Best-effort: a corrupted/locked avatar file must not block bot startup.
@@ -1019,6 +1024,11 @@ export class BotInstance extends EventEmitter {
     if (platform === "kugou") return this.kugouProvider;
     if (platform === "spotify") return this.spotifyProvider;
     if (platform === "jellyfin") return this.jellyfinProvider;
+    if (platform === "subsonic") {
+      this.assertProviderEnabled(platform);
+      if (!this.subsonicProvider) throw new Error("Subsonic 音源未配置");
+      return this.subsonicProvider;
+    }
     return platform === "qq" ? this.qqProvider : this.neteaseProvider;
   }
 
@@ -1049,6 +1059,7 @@ export class BotInstance extends EventEmitter {
     ["s", "spotify"],
     ["n", "netease"],
     ["j", "jellyfin"],
+    ["u", "subsonic"],
   ];
 
   private getProvider(flags: Set<string>): MusicProvider {
@@ -1262,9 +1273,10 @@ export class BotInstance extends EventEmitter {
         }
         if (commitQueue) this.player.resetFailures();
         this.effectiveDuration = result.trialDuration ?? song.duration;
-        this.player.play(result.url, 0, this.effectiveDuration);
+        this.playResolvedStream(result, 0, this.effectiveDuration);
       }
-      song.url = result.url;
+      // OpenSubsonic stream URLs carry reusable authentication parameters.
+      if (song.platform !== "subsonic") song.url = result.url;
       this.currentStream = { song, url: result.url, quality: selectedQuality, isTrial: result.trialDuration !== undefined };
     } catch (err) {
       if (isCancelled()) return false;
@@ -1306,7 +1318,12 @@ export class BotInstance extends EventEmitter {
     return true;
   }
 
-  private static readonly RESUMABLE_PLATFORMS: ReadonlySet<Platform> = new Set(["bilibili", "netease", "qq", "kugou"]);
+  private playResolvedStream(result: SongUrlResult, position: number, duration: number): void {
+    if (result.httpHeaders) this.player.play(result.url, position, duration, result.httpHeaders);
+    else this.player.play(result.url, position, duration);
+  }
+
+  private static readonly RESUMABLE_PLATFORMS: ReadonlySet<Platform> = new Set(["bilibili", "netease", "qq", "kugou", "subsonic"]);
   /** A track that ends within this many seconds of its duration ended normally. */
   private static readonly STREAM_END_TOLERANCE_S = 30;
   private static readonly MAX_STREAM_RESUMES = 3;
@@ -1325,9 +1342,13 @@ export class BotInstance extends EventEmitter {
       return false;
     }
     const bilibili = song.platform === "bilibili";
-    const source = song.url ? URL.parse(song.url) : null;
-    const playback = this.currentStream?.song === song && this.currentStream.url === song.url
+    const subsonic = song.platform === "subsonic";
+    if (subsonic && !isProviderEnabled(this.config, song.platform)) return false;
+    const playback = this.currentStream?.song === song &&
+      (subsonic || this.currentStream.url === song.url)
       ? this.currentStream : undefined;
+    const sourceUrl = playback?.url ?? song.url;
+    const source = sourceUrl ? URL.parse(sourceUrl) : null;
     const duration = this.effectiveDuration ?? song.duration;
     const elapsed = this.player.getElapsed();
     const position = bilibili ? Math.floor(elapsed) : elapsed;
@@ -1411,9 +1432,9 @@ export class BotInstance extends EventEmitter {
           }
           // Lookup retries do not consume the actual decoder resume budget.
           state.attempts++;
-          song.url = result.url;
+          if (!subsonic) song.url = result.url;
           if (playback) playback.url = result.url;
-          this.player.play(result.url, position, duration);
+          this.playResolvedStream(result, position, duration);
           state.session = this.player.getPlaybackSessionId();
           if (state.pauseRequested) this.player.pause();
           this.emit("stateChange");
@@ -1457,6 +1478,7 @@ export class BotInstance extends EventEmitter {
       if (sel > this.lastSearchResults.length)
         return { error: `Invalid selection #${sel}. ${p}search returned ${this.lastSearchResults.length} results.` };
       let song = this.lastSearchResults[sel - 1];
+      if (song.platform === "subsonic") this.assertProviderEnabled(song.platform);
       if (song.platform === "bilibili") {
         const detail = await this.getProviderFor("bilibili").getSongDetail(song.id);
         if (detail) song = { ...detail, platform: "bilibili" };
@@ -1859,7 +1881,8 @@ export class BotInstance extends EventEmitter {
     const provider = ref ? this.getProviderFor(ref.platform) : this.getProvider(cmd.flags);
 
     // Determine if input is a direct ID (numeric / Jellyfin GUID) or a name search
-    const id = this.extractId(cmd.args);
+    const explicitId = provider.platform === "subsonic" ? /^id:\s*(\S+)$/i.exec(cmd.args)?.[1] : undefined;
+    const id = explicitId ?? this.extractId(cmd.args);
     const isDirectId = this.looksLikeCollectionId(cmd.args);
 
     let playlistId: string;
@@ -1914,7 +1937,8 @@ export class BotInstance extends EventEmitter {
     if (!cmd.args) return "Usage: !album <album name or ID>";
     const provider = this.getProvider(cmd.flags);
 
-    const id = this.extractId(cmd.args);
+    const explicitId = provider.platform === "subsonic" ? /^id:\s*(\S+)$/i.exec(cmd.args)?.[1] : undefined;
+    const id = explicitId ?? this.extractId(cmd.args);
     const isDirectId = this.looksLikeCollectionId(cmd.args);
 
     let albumId: string;

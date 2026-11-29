@@ -190,6 +190,34 @@ describe("music router provider gating (enabledProviders) + jellyfin endpoints",
   });
 });
 
+it("exposes Subsonic search and covers only when enabled", async () => {
+  const config = getDefaultConfig();
+  const subsonic = Object.assign(fakeProvider("subsonic"), {
+    getCover: vi.fn().mockResolvedValue({ data: Buffer.from("cover"), contentType: "image/png" }),
+  });
+  const song = { id: "wy_1", platform: "subsonic", coverUrl: "/api/music/subsonic/cover?id=wy_1" };
+  vi.mocked(subsonic.search).mockResolvedValue({ ...empty, songs: [song] } as SearchResult);
+  const app = express();
+  app.use("/api/music", createMusicRouter(
+    fakeProvider("netease"), fakeProvider("qq"), fakeProvider("bilibili"), pino({ level: "silent" }),
+    undefined, config, undefined, undefined, undefined, undefined, undefined, subsonic,
+  ));
+
+  const disabled = await request(app).get("/api/music/providers").expect(200);
+  expect(disabled.body.enabled).not.toContain("subsonic");
+  await request(app).get("/api/music/search?q=hello&platform=subsonic").expect(400);
+  await request(app).get(song.coverUrl).expect(400);
+  await request(app).get("/api/music/search/all?q=hello").expect(200);
+  expect(subsonic.search).not.toHaveBeenCalled();
+  expect(subsonic.getCover).not.toHaveBeenCalled();
+
+  config.enabledProviders = ["subsonic"];
+  await request(app).get("/api/music/providers").expect(200, { enabled: ["subsonic", "local"], default: "subsonic" });
+  await request(app).get("/api/music/search/all?q=hello").expect(200, { songs: [song], albums: [], playlists: [], artists: [] });
+  await request(app).get(song.coverUrl).expect("Content-Type", /image\/png/).expect(200);
+  expect(subsonic.getCover).toHaveBeenCalledWith("wy_1");
+});
+
 describe("music router POST /quality — persistence (#125)", () => {
   let tmpDir: string;
   let configPath: string;

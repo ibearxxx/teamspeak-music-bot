@@ -13,7 +13,7 @@
         <RouterLink
           v-for="fav in store.favoritedPlaylists"
           :key="fav.id"
-          :to="`/playlist/${fav.playlistId}?platform=${fav.platform}`"
+          :to="`/playlist/${encodeURIComponent(fav.playlistId)}?platform=${fav.platform}`"
           class="playlist-card hover-scale"
         >
           <CoverArt :url="fav.coverUrl" :size="160" :radius="10" :show-shadow="true" />
@@ -34,7 +34,7 @@
         <RouterLink
           v-for="pl in currentUserPlaylists"
           :key="pl.id"
-          :to="`/playlist/${pl.id}?platform=${pl.platform}`"
+          :to="`/playlist/${encodeURIComponent(pl.id)}?platform=${pl.platform}`"
           class="playlist-card hover-scale"
         >
           <CoverArt :url="pl.coverUrl" :size="160" :radius="10" :show-shadow="true" />
