@@ -23,6 +23,15 @@ function getHeadersArg(args: string[]): string {
 }
 
 describe("buildFfmpegArgs", () => {
+  it("sends provider HTTP headers before opening a stream", () => {
+    const url = "https://music.example.com/rest/stream.view";
+    const args = buildFfmpegArgs(url, 0, { userAgent: "tsmusicbot/1.0", accept: "application/json, */*" });
+    expect(args.slice(args.indexOf("-user_agent"), args.indexOf("-user_agent") + 4)).toEqual([
+      "-user_agent", "tsmusicbot/1.0", "-headers", "Accept: application/json, */*\r\n",
+    ]);
+    expect(args.indexOf("-headers")).toBeLessThan(args.indexOf("-i"));
+  });
+
   it("includes browser User-Agent and Referer for Netease CDN URLs", () => {
     const url = "http://m701.music.126.net/some/path/song.mp3?vuutv=abc";
     const args = buildFfmpegArgs(url, 0);

@@ -1,5 +1,4 @@
-/** All music source platforms. Jellyfin ItemIds are GUID strings — never
- *  assume numeric ids when handling a generic Platform. */
+/** Music source platforms. Track and collection IDs are opaque strings. */
 export type Platform =
   | "netease"
   | "qq"
@@ -8,7 +7,13 @@ export type Platform =
   | "local"
   | "kugou"
   | "spotify"
-  | "jellyfin";
+  | "jellyfin"
+  | "subsonic";
+
+export interface PlaybackHttpHeaders {
+  userAgent: string;
+  accept: string;
+}
 
 export interface Song {
   id: string;
@@ -30,6 +35,7 @@ export interface SongWithUrl extends Song {
 /** getSongUrl 解析结果。trialDuration 缺省 = 完整可播放（VIP 账号 / 免费曲）。 */
 export interface SongUrlResult {
   url: string;
+  httpHeaders?: PlaybackHttpHeaders;
   /** 试听片段时长（秒）。VIP/免费曲为 undefined → 调用方回退完整 duration。 */
   trialDuration?: number;
 }

@@ -183,7 +183,7 @@
         <RouterLink
           v-for="fav in store.favoritedPlaylists"
           :key="fav.id"
-          :to="`/playlist/${fav.playlistId}?platform=${fav.platform}`"
+          :to="`/playlist/${encodeURIComponent(fav.playlistId)}?platform=${fav.platform}`"
           class="playlist-card hover-scale"
         >
           <CoverArt :url="fav.coverUrl" :size="160" :radius="10" :show-shadow="true" />
@@ -204,7 +204,7 @@
         <RouterLink
           v-for="pl in visibleUserPlaylists"
           :key="pl.id"
-          :to="`/playlist/${pl.id}?platform=${pl.platform}`"
+          :to="`/playlist/${encodeURIComponent(pl.id)}?platform=${pl.platform}`"
           class="playlist-card hover-scale"
         >
           <CoverArt :url="pl.coverUrl" :size="160" :radius="10" :show-shadow="true" />
@@ -268,7 +268,7 @@ const fmCardCount = computed(() =>
 // Available sources per section. Jellyfin has no daily/recommend concept —
 // it gets its own home sections instead — so those two tab bars only ever
 // carry the legacy sources (which is also what their store maps are keyed by).
-type LegacySource = Exclude<Source, 'jellyfin'>;
+type LegacySource = keyof typeof store.dailySongs;
 
 // Recommend playlists work anonymously on netease (when enabled);
 // QQ requires login. This intentionally differs from dailyAvailable/userAvailable.
@@ -280,7 +280,7 @@ const recommendAvailable = computed<LegacySource[]>(() => {
   return s;
 });
 const dailyAvailable = computed<LegacySource[]>(() =>
-  store.availableSources.filter((s): s is LegacySource => s !== 'jellyfin'),
+  store.availableSources.filter((s): s is LegacySource => s in store.dailySongs),
 );
 const userAvailable = computed<Source[]>(() => store.availableSources);
 

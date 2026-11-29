@@ -48,7 +48,7 @@ API Key 没有自动到期时间,可在设置页随时吊销。删除账户会�
 
 ### 平台(platform)取值
 
-`netease` / `qq` / `bilibili` / `youtube` / `kugou` / `jellyfin` / `local` / `spotify`
+`netease` / `qq` / `bilibili` / `youtube` / `kugou` / `jellyfin` / `subsonic` / `local` / `spotify`
 
 省略 `platform` 时使用设置页配置的默认音源;已禁用的音源返回 `400 音源未启用`。
 
@@ -168,10 +168,13 @@ interface BotStatus {
   "defaultPlatform": "netease",      // null/"" 清除
   "guestMode": { "enabled": false, "bots": "all", "permissions": { "…": true } },
   "spotify":     { "enabled": false, "clientId": "…", "clientSecret": "…", "backend": "auto", "bitrate": 160, "deviceName": "…" },
-  "jellyfin":    { "serverUrl": "…", "authMode": "userpass", "username": "…", "password": "…" }
+  "jellyfin":    { "serverUrl": "…", "authMode": "userpass", "username": "…", "password": "…" },
+  "subsonic":    { "enabled": true, "serverUrl": "https://music.example.com", "username": "…", "password": "…" }
 }
-// 返回:与 GET /settings 相同结构(spotify.clientSecret / jellyfin.password 永不回传,仅 hasClientSecret / hasPassword 布尔)
+// 返回与 GET /settings 相同结构。凭据的设置状态通过 hasClientSecret / hasPassword / hasApiKey 返回。
 ```
+
+`subsonic.enabled` 更新 `enabledProviders` 中的 Subsonic 项。保存或测试时，服务器地址和用户名保持一致即可留空密码以沿用原密码。
 
 ### PUT /api/bot/:id/avatar
 
@@ -312,6 +315,7 @@ curl -X POST -H "X-API-Key: $KEY" -H "x-filename: theme.mp3" \
 | POST | `/qrcode` | `platform.auth` | `{ platform }`(netease/qq/bilibili/kugou) | `{ qrUrl, qrImg?(base64 data URL), key }` |
 | GET | `/qrcode/status` | 非游客 | `key`、`platform` | `{ status: "waiting"|"scanned"|"confirmed"|"expired" }`;confirmed 自动持久化登录态 |
 | POST | `/jellyfin/test` | `platform.auth` | `{ serverUrl?, authMode?, username?, password?, apiKey?, userId? }`(空字段回退已存配置) | `{ ok, serverName?, version?, error? }` |
+| POST | `/subsonic/test` | `bot.manage` | `{ serverUrl?, username?, password? }` | `{ ok, serverName?, version?, error? }` |
 | POST | `/sms/send` | `platform.auth` | `{ phone }`(网易手机号登录) | `{ success }` |
 | POST | `/sms/verify` | `platform.auth` | `{ phone, code }` | `{ success }` |
 | POST | `/cookie` | `platform.auth` | `{ platform, cookie }`(不支持 youtube/jellyfin) | `{ success: true }` |

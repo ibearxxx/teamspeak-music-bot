@@ -38,6 +38,36 @@ export interface JellyfinConfig {
   userId: string;
 }
 
+export interface SubsonicConfig {
+  serverUrl: string;
+  username: string;
+  password: string;
+}
+
+export function subsonicRestUrl(serverUrl: string): URL | null {
+  const url = URL.parse(serverUrl);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    return null;
+  }
+  url.pathname = url.pathname.replace(/\/+$/, "").replace(/\/rest$/, "") + "/rest/";
+  return url;
+}
+
+export function mergeSubsonicConfig(stored: SubsonicConfig, input: Partial<SubsonicConfig>): SubsonicConfig {
+  const serverUrl = typeof input.serverUrl === "string"
+    ? input.serverUrl.trim().replace(/\/+$/, "")
+    : stored.serverUrl;
+  const username = typeof input.username === "string" ? input.username.trim() : stored.username;
+  const restUrl = subsonicRestUrl(serverUrl)?.href;
+  const sameAccount = username === stored.username && (
+    serverUrl === stored.serverUrl || (restUrl !== undefined && restUrl === subsonicRestUrl(stored.serverUrl)?.href)
+  );
+  const password = typeof input.password === "string" && input.password.length > 0
+    ? input.password
+    : sameAccount ? stored.password : "";
+  return { serverUrl, username, password };
+}
+
 /**
  * Per-provider audio quality (音质), persisted so a restart keeps the user's
  * choice instead of resetting each provider to its in-memory default (#125).
@@ -67,6 +97,7 @@ export interface VoiceDuckingConfig {
  */
 export const GATEABLE_PROVIDERS = [
   "jellyfin",
+  "subsonic",
   "netease",
   "qq",
   "bilibili",
@@ -101,7 +132,7 @@ export function isProviderEnabled(config: BotConfig, platform: string): boolean 
 export function defaultPlatform(config: BotConfig): GateableProvider {
   const pref = config.defaultPlatform;
   if (pref && config.enabledProviders.includes(pref)) return pref;
-  for (const p of ["netease", "qq", "kugou", "jellyfin", "bilibili", "youtube"] as const) {
+  for (const p of ["netease", "qq", "kugou", "jellyfin", "subsonic", "bilibili", "youtube"] as const) {
     if (config.enabledProviders.includes(p)) return p;
   }
   return "netease";
@@ -168,6 +199,7 @@ export interface BotConfig {
   guestMode: GuestModeConfig;
   spotify: SpotifyConfig;
   jellyfin: JellyfinConfig;
+  subsonic: SubsonicConfig;
   /** Persisted per-provider audio quality (音质), restored on startup (#125). */
   audioQuality: AudioQualityConfig;
   /**
@@ -240,6 +272,7 @@ export function getDefaultConfig(): BotConfig {
       deviceName: "TSMusicBot",
       bitrate: 320,
     },
+    subsonic: { serverUrl: "", username: "", password: "" },
     jellyfin: {
       serverUrl: "",
       authMode: "userpass",
@@ -322,7 +355,9 @@ export function loadConfig(path: string): BotConfig {
     backupCorruptConfig(path);
     return defaults;
   }
-  const partial = parsed as Partial<BotConfig>;
+  const { navidrome: legacyNavidrome, ...partial } = parsed as Partial<BotConfig> & {
+    navidrome?: Partial<SubsonicConfig>;
+  };
 
   {
     // Normalize/sanitize guestMode on load. The WRITE path (POST /api/bot/settings)
@@ -404,13 +439,18 @@ export function loadConfig(path: string): BotConfig {
       userId: typeof partialJf.userId === "string" ? partialJf.userId : defaults.jellyfin.userId,
     };
 
+    const configuredSubsonic = mergeSubsonicConfig(defaults.subsonic, partial.subsonic ?? {});
+    const legacySubsonic = mergeSubsonicConfig(defaults.subsonic, legacyNavidrome ?? {});
+    const migrateNavidrome = !configuredSubsonic.serverUrl && !configuredSubsonic.username && !configuredSubsonic.password &&
+      !!subsonicRestUrl(legacySubsonic.serverUrl) && !!legacySubsonic.username && !!legacySubsonic.password;
     // enabledProviders → known providers only; a non-array falls back to the
     // default (online sources, jellyfin off). An explicitly-empty array is
     // respected (operator chose to disable every gateable source).
     const enabledProviders = Array.isArray(partial.enabledProviders)
-      ? partial.enabledProviders.filter((p): p is GateableProvider =>
-          (GATEABLE_PROVIDERS as readonly string[]).includes(p as string),
-        )
+      ? [...new Set((partial.enabledProviders as string[])
+          .map((platform) => migrateNavidrome && platform === "navidrome" ? "subsonic" : platform)
+          .filter((platform): platform is GateableProvider =>
+            (GATEABLE_PROVIDERS as readonly string[]).includes(platform)))]
       : defaults.enabledProviders;
 
     // Strict-coerce the two feature flags exactly like spotify.enabled so a
@@ -461,7 +501,8 @@ export function loadConfig(path: string): BotConfig {
     // when it names a KNOWN gateable provider that is ALSO currently enabled;
     // anything else (unknown value, disabled source, wrong type, missing) becomes
     // null so defaultPlatform() falls back to the fixed priority order.
-    const rawDefault = partial.defaultPlatform;
+    const storedDefault = partial.defaultPlatform as string | null | undefined;
+    const rawDefault = migrateNavidrome && storedDefault === "navidrome" ? "subsonic" : storedDefault;
     const defaultPlatformPref: GateableProvider | null =
       typeof rawDefault === "string" &&
       (GATEABLE_PROVIDERS as readonly string[]).includes(rawDefault) &&
@@ -490,6 +531,7 @@ export function loadConfig(path: string): BotConfig {
       guestMode: gm,
       spotify,
       jellyfin,
+      subsonic: migrateNavidrome ? legacySubsonic : configuredSubsonic,
       audioQuality,
       enabledProviders,
       savedQueuesEnabled,

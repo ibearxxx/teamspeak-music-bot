@@ -96,7 +96,7 @@ async function fetchLyrics() {
   activeLine.value = -1;
 
   try {
-    const res = await axios.get(`/api/music/lyrics/${currentSong.value.id}`, {
+    const res = await axios.get(`/api/music/lyrics/${encodeURIComponent(currentSong.value.id)}`, {
       params: { platform: currentSong.value.platform },
     });
     lines.value = res.data.lyrics || [];
