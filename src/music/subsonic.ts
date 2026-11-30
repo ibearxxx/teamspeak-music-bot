@@ -12,6 +12,8 @@ interface SubsonicSong {
   id: string;
   title: string;
   artist?: string;
+  artistId?: string;
+  artists?: { id: string }[];
   album?: string;
   duration?: number;
   coverArt?: string;
@@ -43,7 +45,15 @@ interface SearchResponse {
 }
 
 interface StructuredLyrics {
+  offset?: number;
+  synced?: boolean;
   line?: { start?: number; value: string }[];
+}
+
+interface PlaylistSearchCache {
+  items?: Playlist[];
+  expiresAt: number;
+  refresh?: Promise<Playlist[]>;
 }
 
 const RASTER_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp"]);
@@ -54,6 +64,12 @@ const COVER_PATH = "/api/music/subsonic/cover";
 const ARTIST_FALLBACK_ALBUMS = 5;
 const AUTH_SUCCESS_TTL_MS = 60_000;
 const AUTH_FAILURE_TTL_MS = 10_000;
+const EXTENSION_PROBE_TTL_MS = 60_000;
+const EXTENSION_PROBE_RETRY_MS = 10_000;
+const PLAYLIST_SEARCH_TTL_MS = 60_000;
+const PLAYLIST_SEARCH_RETRY_MS = 10_000;
+// Give fast servers a chance to include playlists in the first search without waiting for a full request timeout.
+const PLAYLIST_SEARCH_WAIT_MS = 500;
 const STREAM_QUALITIES = {
   direct: {},
   standard: { format: "mp3", maxBitRate: 128 },
@@ -99,6 +115,8 @@ export class SubsonicProvider implements MusicProvider {
   // The artist page requests detail, tracks and albums in parallel.
   private readonly pendingArtists = new Map<string, Promise<SubsonicArtist | undefined>>();
   private authProbe?: { status: Promise<AuthStatus>; expiresAt: number };
+  private artistIdExtensionProbe?: { supported: Promise<boolean>; expiresAt: number };
+  private playlistSearchCache?: PlaylistSearchCache;
 
   constructor(private config: SubsonicConfig, private readonly logger?: Pick<Logger, "debug">) {}
 
@@ -106,6 +124,8 @@ export class SubsonicProvider implements MusicProvider {
     this.config = config;
     this.pendingArtists.clear();
     this.authProbe = undefined;
+    this.artistIdExtensionProbe = undefined;
+    this.playlistSearchCache = undefined;
   }
 
   private coverUrl(id?: string): string {
@@ -195,13 +215,7 @@ export class SubsonicProvider implements MusicProvider {
     };
     const [result, playlists] = await Promise.all([
       this.request<SearchResponse>("search3", params, config),
-      this.listPlaylists(config).catch((err: unknown) => {
-        this.logger?.debug({
-          endpoint: "getPlaylists",
-          reason: err instanceof SubsonicError ? err.message : "Subsonic 歌单读取失败",
-        }, "Subsonic playlist search degraded");
-        return [];
-      }),
+      this.getSearchPlaylists(config),
     ]);
     const playlistQuery = term.toLowerCase();
     return {
@@ -232,6 +246,15 @@ export class SubsonicProvider implements MusicProvider {
 
   setQuality(quality: string): void {
     if (isSubsonicQuality(quality)) this.quality = quality;
+  }
+
+  createScrobble(songId: string): (submission: boolean) => Promise<void> {
+    const config = this.config;
+    return async (submission) => {
+      // A song ID belongs to the library that provided the stream.
+      if (this.config !== config) return;
+      await this.request("scrobble", { id: songId, submission: String(submission) }, config);
+    };
   }
 
   private async song(id: string, config = this.config): Promise<SubsonicSong | undefined> {
@@ -270,6 +293,14 @@ export class SubsonicProvider implements MusicProvider {
 
   async getAlbumSongs(id: string): Promise<Song[]> {
     return this.albumSongs(id, this.config);
+  }
+
+  async getLatestAlbums(limit = 12): Promise<Album[]> {
+    const size = Math.min(limit, 500);
+    const { albumList2 } = await this.request<{ albumList2?: { album?: SubsonicCollection[] } }>(
+      "getAlbumList2", { type: "newest", size },
+    );
+    return (albumList2?.album ?? []).slice(0, size).map((album) => this.mapAlbum(album));
   }
 
   private async albumSongs(id: string, config: SubsonicConfig): Promise<Song[]> {
@@ -321,9 +352,15 @@ export class SubsonicProvider implements MusicProvider {
     const artist = await this.getArtist(id);
     if (!artist) return [];
     const result = await this.request<{ topSongs?: { song?: SubsonicSong[] } }>(
-      "getTopSongs", { artist: artist.name, count: limit }, config,
+      "getTopSongs", { id: artist.id, artist: artist.name, count: limit }, config,
     ).catch(() => undefined);
-    const topSongs = result?.topSongs?.song ?? [];
+    const matches = result?.topSongs?.song ?? [];
+    // Older servers ignore id. If a track has no artist metadata, accept it
+    // only when the server confirms it honored the ID in the request.
+    const missingArtist = (song: SubsonicSong) => !song.artistId && !song.artists?.length;
+    const matchedById = matches.some(missingArtist) && await this.supportsTopSongsByArtistId(config);
+    const topSongs = matches.filter((song) => (matchedById && missingArtist(song)) ||
+      song.artistId === artist.id || song.artists?.some((performer) => performer.id === artist.id));
     if (topSongs.length) return topSongs.slice(0, limit).map((song) => this.mapSong(song));
 
     // Some servers need an external metadata service to populate getTopSongs.
@@ -333,9 +370,62 @@ export class SubsonicProvider implements MusicProvider {
     return [...new Map(songs.map((song) => [song.id, song])).values()].slice(0, limit);
   }
 
+  private supportsTopSongsByArtistId(config: SubsonicConfig): Promise<boolean> {
+    if (config !== this.config) return Promise.resolve(false);
+    if (this.artistIdExtensionProbe && Date.now() < this.artistIdExtensionProbe.expiresAt) {
+      return this.artistIdExtensionProbe.supported;
+    }
+
+    const probe: { supported: Promise<boolean>; expiresAt: number } = {
+      expiresAt: Infinity,
+      supported: this.request<{ openSubsonicExtensions?: { name: string; versions: number[] }[] }>(
+        "getOpenSubsonicExtensions", {}, config,
+      ).then(({ openSubsonicExtensions }) => {
+        const supported = openSubsonicExtensions?.some(({ name, versions }) =>
+          name === "topSongsByArtistId" && versions.includes(1)) ?? false;
+        probe.expiresAt = Date.now() + EXTENSION_PROBE_TTL_MS;
+        return supported;
+      }).catch(() => {
+        probe.expiresAt = Date.now() + EXTENSION_PROBE_RETRY_MS;
+        return false;
+      }),
+    };
+    this.artistIdExtensionProbe = probe;
+    return probe.supported;
+  }
+
   private async listPlaylists(config: SubsonicConfig): Promise<Playlist[]> {
     const result = await this.request<{ playlists?: { playlist?: SubsonicPlaylist[] } }>("getPlaylists", {}, config);
     return (result.playlists?.playlist ?? []).map((playlist) => this.mapPlaylist(playlist));
+  }
+
+  private getSearchPlaylists(config: SubsonicConfig): Promise<Playlist[]> {
+    const cache = this.playlistSearchCache ??= { expiresAt: 0 };
+    if (Date.now() < cache.expiresAt) return Promise.resolve(cache.items ?? []);
+
+    const refresh = cache.refresh ??= this.listPlaylists(config).then((items) => {
+      cache.items = items;
+      cache.expiresAt = Date.now() + PLAYLIST_SEARCH_TTL_MS;
+      return items;
+    }).catch((err: unknown) => {
+      this.logger?.debug({
+        endpoint: "getPlaylists",
+        reason: err instanceof SubsonicError ? err.message : "Subsonic 歌单读取失败",
+      }, "Subsonic playlist search degraded");
+      cache.expiresAt = Date.now() + PLAYLIST_SEARCH_RETRY_MS;
+      return cache.items ?? [];
+    }).finally(() => { cache.refresh = undefined; });
+
+    // Serve the last list during refresh. On a cold cache, leave the request
+    // running for future searches after the current search's wait budget ends.
+    if (cache.items) return Promise.resolve(cache.items);
+    return new Promise((resolve) => {
+      const timeout = setTimeout(() => resolve([]), PLAYLIST_SEARCH_WAIT_MS);
+      void refresh.then((items) => {
+        clearTimeout(timeout);
+        resolve(items);
+      });
+    });
   }
 
   getUserPlaylists(): Promise<Playlist[]> { return this.listPlaylists(this.config); }
@@ -347,28 +437,39 @@ export class SubsonicProvider implements MusicProvider {
       const { lyricsList } = await this.request<{ lyricsList?: { structuredLyrics?: StructuredLyrics[] } }>(
         "getLyricsBySongId", { id }, config,
       );
+      let plain: LyricLine[] = [];
       for (const lyrics of lyricsList?.structuredLyrics ?? []) {
-        const lines = (lyrics.line ?? []).filter((line): line is { start: number; value: string } =>
+        const lines = lyrics.synced === false ? [] : (lyrics.line ?? []).filter((line): line is { start: number; value: string } =>
           typeof line.start === "number" && Number.isFinite(line.start));
         if (lines.length) {
+          const offset = lyrics.offset ?? 0;
           return lines.map((line) => ({
-            time: line.start / 1000, text: line.value,
+            time: (line.start - offset) / 1000, text: line.value,
           })).sort((a, b) => a.time - b.time);
         }
+        if (!plain.length) plain = this.plainLyrics((lyrics.line ?? []).map((line) => line.value).join("\n"));
       }
+      if (plain.length) return plain;
     } catch {
       // Older Subsonic servers only provide the artist/title lookup.
     }
     try {
       const song = await this.song(id, config);
-      if (!song?.artist || !song.title) return [];
+      if (!song?.title) return [];
       const { lyrics } = await this.request<{ lyrics?: { value?: string } }>(
-        "getLyrics", { artist: song.artist, title: song.title }, config,
+        "getLyrics", { ...(song.artist ? { artist: song.artist } : {}), title: song.title }, config,
       );
-      return parseLyrics(lyrics?.value ?? "");
+      const text = lyrics?.value ?? "";
+      const timed = parseLyrics(text);
+      return timed.length ? timed : this.plainLyrics(text);
     } catch {
       return [];
     }
+  }
+
+  private plainLyrics(text: string): LyricLine[] {
+    const trimmed = text.trim();
+    return trimmed ? trimmed.split(/\r?\n/).map((line) => ({ time: 0, text: line, synced: false })) : [];
   }
 
   async getCover(id: string, size = 300): Promise<{ data: Buffer; contentType: string } | null> {

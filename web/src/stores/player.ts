@@ -152,6 +152,7 @@ export const usePlayerStore = defineStore('player', {
     jellyfinMostPlayed: [] as Song[],
     jellyfinFavorites: [] as Song[],
     jellyfinGenres: [] as { id: string; name: string }[],
+    subsonicLatestAlbums: [] as AlbumItem[],
     authStatus: { jellyfin: false, subsonic: false, netease: false, qq: false, kugou: false, spotify: false },
     lastFetchTime: 0,
 
@@ -924,13 +925,16 @@ export const usePlayerStore = defineStore('player', {
         ...kugouPromises,
         biliPromise,
         ...jellyfinPromises,
+        has('subsonic')
+          ? axios.get('/api/music/subsonic/latest-albums')
+          : Promise.resolve({ data: { albums: [] } }),
         newAuth.subsonic
           ? axios.get('/api/music/user/playlists', { params: { platform: 'subsonic' } })
           : Promise.resolve(emptyPlaylists),
       ]);
 
       const [neRecPL, neDaily, neUserPL, qqRecPL, qqDaily, qqUserPL, kgRecPL, kgDaily, kgUserPL, bili,
-        jfLatest, jfMost, jfFav, jfGenres, jfUserPL, subsonicUserPL] = results;
+        jfLatest, jfMost, jfFav, jfGenres, jfUserPL, subsonicLatest, subsonicUserPL] = results;
 
       this.jellyfinLatestAlbums =
         jfLatest.status === 'fulfilled' ? (jfLatest.value.data.albums ?? []) : [];
@@ -942,6 +946,8 @@ export const usePlayerStore = defineStore('player', {
         jfGenres.status === 'fulfilled' ? (jfGenres.value.data.genres ?? []) : [];
       this.userPlaylists.jellyfin =
         jfUserPL.status === 'fulfilled' ? (jfUserPL.value.data.playlists ?? []) : [];
+      this.subsonicLatestAlbums =
+        subsonicLatest.status === 'fulfilled' ? (subsonicLatest.value.data.albums ?? []) : [];
       this.userPlaylists.subsonic =
         subsonicUserPL.status === 'fulfilled' ? (subsonicUserPL.value.data.playlists ?? []) : [];
 

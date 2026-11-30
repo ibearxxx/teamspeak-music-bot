@@ -79,6 +79,21 @@ const PLAY_MODE_BY_VALUE: Record<string, PlayMode> = {
 // Keep a disconnected bot id classified as managed briefly so UDP packets
 // already in flight cannot make another local bot duck during teardown.
 const MANAGED_VOICE_CLIENT_RELEASE_GRACE_MS = 1_000;
+const SUBSONIC_SCROBBLE_MIN_MS = 30_000;
+const SUBSONIC_SCROBBLE_MAX_MS = 4 * 60_000;
+
+interface ResolvedPlayback {
+  song: QueuedSong;
+  url: string;
+  quality?: string;
+  isTrial: boolean;
+  scrobble?: {
+    report: (submission: boolean) => Promise<void>;
+    listenedMs: number;
+    thresholdMs: number;
+    nowPlaying?: Promise<void>;
+  };
+}
 
 /** Fallback message when Spotify audio can't be served (backend unavailable
  *  OR a per-track playTrack failure against a dead/failed sidecar). */
@@ -237,7 +252,7 @@ export class BotInstance extends EventEmitter {
   /** 当前曲实际播放时长（试听片段秒数或完整 duration）；resolveAndPlay 赋值。 */
   private effectiveDuration: number | undefined;
   /** Format metadata belongs to the selected queue entry and its current URL. */
-  private currentStream?: { song: QueuedSong; url: string; quality?: string; isTrial: boolean };
+  private currentStream?: ResolvedPlayback;
   /** Resume attempts for the current song's stream (#161); see resumeInterruptedStream. */
   private streamRecovery: {
     song: QueuedSong;
@@ -383,8 +398,18 @@ export class BotInstance extends EventEmitter {
   }
 
   private setupPlayerEvents(): void {
-    this.player.on("frame", (opusFrame: Buffer) => {
+    this.player.on("frame", (opusFrame: Buffer, decodedMs?: number) => {
       const result = this.tsClient.sendVoiceData(opusFrame);
+      const playback = this.currentStream;
+      if (decodedMs && result === "accepted" && playback?.scrobble && this.connected &&
+          this.queue.current() === playback.song && this.player.getState() === "playing") {
+        const scrobble = playback.scrobble;
+        scrobble.listenedMs += decodedMs;
+        scrobble.nowPlaying ??= scrobble.report(false).catch(() => {
+          this.logger.debug({ songId: playback.song.id }, "Subsonic now playing report failed");
+        });
+        if (scrobble.listenedMs >= scrobble.thresholdMs) this.submitSubsonicPlay(playback);
+      }
       // A terminal fault can outlive a pause, queue change, or URL recovery.
       // Retry the actual send first so a repaired transport can clear it.
       if (result === "failed" && this.connected && this.player.getState() === "playing") {
@@ -393,9 +418,19 @@ export class BotInstance extends EventEmitter {
       }
     });
 
-    this.player.on("trackEnd", () => {
+    this.player.on("trackEnd", (reason?: "clean-eof") => {
       const endedSong = this.queue.current();
       const endedSession = this.player.getPlaybackSessionId();
+      const playback = this.currentStream;
+      if (reason === "clean-eof" && this.connected && playback?.scrobble && playback.song === endedSong &&
+          this.player.getState() === "idle") {
+        const durationMs = (this.effectiveDuration ?? playback.song.duration) * 1000;
+        // Short tracks may finish before the 30-second threshold. Allow a
+        // small rounding tolerance while still requiring almost all the audio.
+        const toleranceMs = Math.min(1_000, durationMs / 10);
+        if (durationMs > 0 && durationMs <= SUBSONIC_SCROBBLE_MIN_MS &&
+            playback.scrobble.listenedMs >= durationMs - toleranceMs) this.submitSubsonicPlay(playback);
+      }
       this.resumeInterruptedStream()
         .catch(() => {
           this.logger.warn({ sessionId: endedSession, reason: "recovery-error" }, "Stream resume failed");
@@ -1136,10 +1171,12 @@ export class BotInstance extends EventEmitter {
       // policy lives in url-retry.ts so it is unit tested without a bot; a
       // config without the field means 0 retries, i.e. the previous behaviour.
       let selectedQuality: string | undefined;
+      let reportSubsonicPlay: ((submission: boolean) => Promise<void>) | undefined;
       const result = await resolveUrlWithRetry({
         retries: this.config?.playUrlRetries,
         resolve: (quality) => {
           selectedQuality = quality;
+          if (song.platform === "subsonic") reportSubsonicPlay = this.subsonicProvider?.createScrobble(song.id);
           return provider.getSongUrl(song.id, quality);
         },
         // NetEase's quality ladder is not continuous: a track can play at 192k
@@ -1277,7 +1314,18 @@ export class BotInstance extends EventEmitter {
       }
       // OpenSubsonic stream URLs carry reusable authentication parameters.
       if (song.platform !== "subsonic") song.url = result.url;
-      this.currentStream = { song, url: result.url, quality: result.quality ?? selectedQuality, isTrial: result.trialDuration !== undefined };
+      const duration = this.effectiveDuration ?? 0;
+      this.currentStream = {
+        song, url: result.url, quality: result.quality ?? selectedQuality,
+        isTrial: result.trialDuration !== undefined,
+        scrobble: reportSubsonicPlay && {
+          report: reportSubsonicPlay, listenedMs: 0,
+          thresholdMs: Math.min(
+            SUBSONIC_SCROBBLE_MAX_MS,
+            Math.max(SUBSONIC_SCROBBLE_MIN_MS, Number.isFinite(duration) ? duration * 500 : 0),
+          ),
+        },
+      };
     } catch (err) {
       if (isCancelled()) return false;
       this.logger.error({ err, songId: song.id }, "Failed to resolve URL");
@@ -1321,6 +1369,17 @@ export class BotInstance extends EventEmitter {
   private playResolvedStream(result: SongUrlResult, position: number, duration: number): void {
     if (result.httpHeaders) this.player.play(result.url, position, duration, result.httpHeaders);
     else this.player.play(result.url, position, duration);
+  }
+
+  private submitSubsonicPlay(playback: ResolvedPlayback): void {
+    const scrobble = playback.scrobble;
+    if (!scrobble?.nowPlaying) return;
+    // URL renewal reuses this playback object, preserving both the listening
+    // time and the submission decision across decoder sessions.
+    playback.scrobble = undefined;
+    void scrobble.nowPlaying.then(() => scrobble.report(true)).catch(() => {
+      this.logger.debug({ songId: playback.song.id }, "Subsonic playback submission failed");
+    });
   }
 
   private static readonly RESUMABLE_PLATFORMS: ReadonlySet<Platform> = new Set(["bilibili", "netease", "qq", "kugou", "subsonic"]);

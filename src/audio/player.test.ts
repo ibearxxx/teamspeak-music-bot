@@ -331,6 +331,36 @@ describe("AudioPlayer FFmpeg stderr handling", () => {
     };
   }
 
+  it.each([[0, "clean-eof"], [1, undefined]] as const)(
+    "marks decoded frames and distinguishes a clean EOF from a decoder failure (%s)",
+    (code, reason) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const child = Object.assign(new EventEmitter(), {
+        pid: undefined, stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+      const player = new AudioPlayer(silentLogger);
+      const durations: (number | undefined)[] = [];
+      const onEnd = vi.fn();
+      player.on("frame", (_frame, duration?: number) => durations.push(duration));
+      player.on("trackEnd", onEnd);
+      try {
+        player.play("https://cdn.example/audio");
+        vi.advanceTimersByTime(20);
+        child.stdout.write(Buffer.alloc(3840));
+        child.emit("exit", code, null);
+        vi.advanceTimersByTime(40);
+        expect(durations).toEqual([undefined, 20]);
+        expect(onEnd).toHaveBeenCalledExactlyOnceWith(reason);
+      } finally {
+        player.stop();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   for (const path of ["URL", "temp file"] as const) {
     it(`drains the ${path} child stderr so a large diagnostic write cannot block PCM output`, async () => {
       const { records, logger } = recordedLogger();

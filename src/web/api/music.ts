@@ -78,7 +78,7 @@ export function createMusicRouter(
   // is on, a request carrying a linked account reads through that account
   // instead of the bot's shared login. Omitted by unit-test routers → shared.
   database?: BotDatabase,
-  subsonicProvider?: MusicProvider & Pick<SubsonicProvider, "getCover">,
+  subsonicProvider?: MusicProvider & Pick<SubsonicProvider, "getCover" | "getLatestAlbums">,
 ): Router {
   const router = Router();
   const youtubeProvider: MusicProvider = new YouTubeProvider();
@@ -507,6 +507,19 @@ export function createMusicRouter(
       enabled: ALL_PLATFORMS.filter((p) => (p !== "subsonic" || subsonicProvider) && (!config || isProviderEnabled(config, p))),
       default: config ? defaultPlatform(config) : "netease",
     });
+  });
+
+  router.get("/subsonic/latest-albums", async (req, res) => {
+    if (!resolveProvider("subsonic", res, req) || !subsonicProvider) return;
+    const requested = typeof req.query.limit === "string" ? Number(req.query.limit) : NaN;
+    const limit = Number.isSafeInteger(requested) && requested > 0 ? requested : undefined;
+    try {
+      res.json({ albums: await subsonicProvider.getLatestAlbums(limit) });
+    } catch (err) {
+      const error = musicRequestError(err);
+      logger.error({ err: error }, "Subsonic latest albums failed");
+      res.status(502).json({ error: error.message });
+    }
   });
 
   router.get("/subsonic/cover", async (req, res) => {
