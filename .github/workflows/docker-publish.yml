@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - build/subsonic
     tags:
       - 'v*.*.*'
   workflow_dispatch:
