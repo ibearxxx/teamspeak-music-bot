@@ -258,8 +258,10 @@ ProfileConfig:`{ avatarEnabled, descriptionEnabled, nicknameEnabled, awayStatusE
 | GET | `/bilibili/popular` | `limit`(默认 20) | `{ songs }` |
 | GET | `/bilibili/parts` | `bvid`(BV 号或视频链接) | `{ bvid, title, coverUrl, artist, parts }`(无此视频 404) |
 | GET | `/providers` | — | `{ enabled: Platform[], default: Platform }` |
-| GET | `/quality` | — | `{ netease, qq, bilibili, local, kugou, spotify, jellyfin }` |
-| POST | `/quality` | `{ quality, platform? }`(能力 `quality`;省略 platform 时对所有音源生效) | `{ success, quality }` |
+| GET | `/quality` | — | `{ netease, qq, bilibili, local, kugou, spotify, jellyfin, subsonic }` |
+| POST | `/quality` | `{ quality, platform? }`（能力 `quality`，省略 `platform` 时应用到支持该音质值的音源） | `{ success, quality }` |
+
+Subsonic 支持 `standard`、`higher`、`exhigh`（分别请求 MP3，码率上限 128、192、320 kbps）、`lossless`（优先 FLAC）、`hires`、`jymaster`（都请求原始流）及 `direct`（服务器默认）。实际格式和码率取决于源文件与服务端的转码能力。 [OpenSubsonic 串流规范](https://opensubsonic.netlify.app/docs/endpoints/stream/)
 
 ### Jellyfin 音乐库
 

@@ -36,6 +36,8 @@ export interface SongWithUrl extends Song {
 export interface SongUrlResult {
   url: string;
   httpHeaders?: PlaybackHttpHeaders;
+  /** Quality used to build this URL, including the provider's resolved default. */
+  quality?: string;
   /** 试听片段时长（秒）。VIP/免费曲为 undefined → 调用方回退完整 duration。 */
   trialDuration?: number;
 }
@@ -166,8 +168,8 @@ export interface Album {
   platform: Platform;
 }
 
-/** An artist / singer entity. Only sources with a real artist concept expose
- *  these (NetEase, QQ); the others simply never return `SearchResult.artists`
+/** An artist / singer entity. Sources with an artist catalogue expose
+ *  these (NetEase, QQ, Subsonic); the others leave `SearchResult.artists` absent
  *  and leave the optional provider methods unimplemented. */
 export interface Artist {
   id: string;
@@ -204,7 +206,7 @@ export interface SearchResult {
   songs: Song[];
   playlists: Playlist[];
   albums: Album[];
-  /** Present only for sources with an artist entity (NetEase, QQ). */
+  /** Present only for sources with an artist entity. */
   artists?: Artist[];
 }
 

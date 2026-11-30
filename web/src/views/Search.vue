@@ -129,13 +129,11 @@
         >本地</button>
       </div>
 
-      <!-- Artist row: inline above the tabs, Apple Music style. Only netease/qq
-           model artists, so the other sources have nothing to show here. -->
       <section v-if="filteredArtists.length" class="artist-row">
         <router-link
           v-for="ar in filteredArtists"
           :key="`${ar.platform}-${ar.id}`"
-          :to="`/artist/${ar.id}?platform=${ar.platform}`"
+          :to="`/artist/${encodeURIComponent(ar.id)}?platform=${ar.platform}`"
           class="artist-card"
         >
           <img

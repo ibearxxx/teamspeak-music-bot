@@ -2,7 +2,7 @@ import express, { Router, type Request, type Response } from "express";
 import type { MusicProvider, Song, Album, SearchResult } from "../../music/provider.js";
 import { musicRequestError } from "../../music/request-error.js";
 import { YouTubeProvider } from "../../music/youtube.js";
-import type { SubsonicProvider } from "../../music/subsonic.js";
+import { isSubsonicQuality, type SubsonicProvider } from "../../music/subsonic.js";
 import type { Logger } from "../../logger.js";
 import { isProviderEnabled, defaultPlatform, saveConfig, type BotConfig } from "../../data/config.js";
 import type { BotDatabase } from "../../data/database.js";
@@ -267,9 +267,8 @@ export function createMusicRouter(
         ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.playlists : []),
         ...(qqResult.status === "fulfilled" ? qqResult.value.playlists : []),
       ];
-      // Artists come only from the sources that model them (netease/qq); other
-      // providers simply contribute nothing.
       const artists = [
+        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.artists ?? [] : []),
         ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.artists ?? [] : []),
         ...(qqResult.status === "fulfilled" ? qqResult.value.artists ?? [] : []),
       ];
@@ -626,12 +625,23 @@ export function createMusicRouter(
       kugou: kugouProvider?.getQuality() ?? "128",
       spotify: spotifyProvider?.getQuality() ?? "320",
       jellyfin: jellyfinProvider?.getQuality() ?? "direct",
+      subsonic: subsonicProvider?.getQuality() ?? config?.audioQuality.subsonic ?? "direct",
     });
   });
 
   // Set quality
   router.post("/quality", requirePermission("quality"), (req, res) => {
     const { quality, platform } = req.body;
+    if (platform === "subsonic") {
+      if (!isSubsonicQuality(quality)) {
+        res.status(400).json({ error: "无效的 Subsonic 音质选项" });
+        return;
+      }
+      if (!subsonicProvider) {
+        res.status(501).json({ error: "Subsonic 音源未配置" });
+        return;
+      }
+    }
     if (!quality) {
       res.status(400).json({ error: "quality is required" });
       return;
@@ -656,6 +666,9 @@ export function createMusicRouter(
     if ((!platform || platform === "jellyfin") && jellyfinProvider) {
       jellyfinProvider.setQuality(quality);
     }
+    if ((!platform || platform === "subsonic") && isSubsonicQuality(quality)) {
+      subsonicProvider?.setQuality(quality);
+    }
 
     // Persist the (post-apply) per-provider quality so it survives a restart
     // (#125). Snapshotting each provider's getQuality() AFTER setQuality captures
@@ -668,6 +681,7 @@ export function createMusicRouter(
         bilibili: bilibiliProvider.getQuality(),
         kugou: kugouProvider?.getQuality() ?? config.audioQuality.kugou,
         jellyfin: jellyfinProvider?.getQuality() ?? config.audioQuality.jellyfin,
+        subsonic: subsonicProvider?.getQuality() ?? config.audioQuality.subsonic,
       };
       try {
         saveConfig(configPath, config);

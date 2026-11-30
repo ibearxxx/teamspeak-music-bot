@@ -717,6 +717,8 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
     expect(enabled.body.subsonic).toEqual({
       enabled: true, serverUrl: connection.serverUrl, username: connection.username, hasPassword: true,
     });
+    const settings = await request(app).get("/api/bot/settings").expect(200);
+    expect(settings.body.subsonic).toEqual(enabled.body.subsonic);
     expect(subsonicConfigureCalls).toEqual([connection]);
     expect(JSON.parse(readFileSync(configPath, "utf-8")).subsonic).toEqual(connection);
 

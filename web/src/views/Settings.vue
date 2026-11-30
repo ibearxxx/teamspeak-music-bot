@@ -833,6 +833,25 @@
     <!-- Audio Quality requires quality -->
     <section v-if="can('quality')" class="settings-section" v-show="activeCategory === 'playback'">
       <h2 class="section-title">音质设置</h2>
+      <div v-if="providerOn('subsonic')" class="setting-row">
+        <div class="setting-label">
+          <Icon icon="mdi:music-note-eighth" class="setting-icon" />
+          Subsonic 音质
+        </div>
+        <div class="quality-options">
+          <button
+            v-for="q in subsonicQualityLevels"
+            :key="q.value"
+            class="quality-btn"
+            :class="{ active: subsonicQuality === q.value }"
+            :disabled="qualitySaving"
+            @click="setQuality(q.value, 'subsonic')"
+          >
+            <div class="quality-name">{{ q.label }}</div>
+            <div class="quality-desc">{{ q.desc }}</div>
+          </button>
+        </div>
+      </div>
       <div v-if="providerOn('jellyfin')" class="setting-row">
         <div class="setting-label">
           <Icon icon="mdi:jellyfish" class="setting-icon" />
@@ -862,6 +881,7 @@
             :key="q.value"
             class="quality-btn"
             :class="{ active: currentQuality === q.value }"
+            :disabled="qualitySaving"
             @click="setQuality(q.value)"
           >
             <div class="quality-name">{{ q.label }}</div>
@@ -1451,6 +1471,8 @@ const commandPrefix = ref('!');
 
 // Audio quality
 const currentQuality = ref('exhigh');
+const subsonicQuality = ref('direct');
+const qualitySaving = ref(false);
 const qualityLevels = [
   { value: 'standard', label: '标准', desc: '128kbps MP3' },
   { value: 'higher', label: '较高', desc: '192kbps MP3' },
@@ -1458,6 +1480,19 @@ const qualityLevels = [
   { value: 'lossless', label: '无损', desc: 'FLAC' },
   { value: 'hires', label: 'Hi-Res', desc: '高解析度' },
   { value: 'jymaster', label: '超清母带', desc: '最高质量' },
+] as const;
+
+const subsonicQualityDescriptions = {
+  standard: '优先 MP3，最高 128kbps',
+  higher: '优先 MP3，最高 192kbps',
+  exhigh: '优先 MP3，最高 320kbps',
+  lossless: '优先 FLAC',
+  hires: '原文件，无转码',
+  jymaster: '原文件，无转码',
+};
+const subsonicQualityLevels = [
+  { value: 'direct', label: '服务器默认', desc: '使用服务端的串流设置' },
+  ...qualityLevels.map(({ value, label }) => ({ value, label, desc: subsonicQualityDescriptions[value] })),
 ];
 
 // Jellyfin quality tiers (direct = untranscoded original; the rest are
@@ -1474,15 +1509,23 @@ async function loadQuality() {
   try {
     const res = await axios.get('/api/music/quality');
     currentQuality.value = res.data.netease || 'exhigh';
+    subsonicQuality.value = res.data.subsonic || 'direct';
     jellyfinQuality.value = res.data.jellyfin || 'direct';
   } catch { /* ignore */ }
 }
 
-async function setQuality(q: string) {
-  currentQuality.value = q;
+async function setQuality(q: string, platform?: 'subsonic') {
+  if (qualitySaving.value) return;
+  qualitySaving.value = true;
   try {
-    await axios.post('/api/music/quality', { quality: q });
-  } catch { /* ignore */ }
+    await axios.post('/api/music/quality', { quality: q, platform });
+    if (!platform) currentQuality.value = q;
+    subsonicQuality.value = q;
+  } catch {
+    store.notify('保存音质设置失败', 'error');
+  } finally {
+    qualitySaving.value = false;
+  }
 }
 
 async function setJellyfinQuality(q: string) {

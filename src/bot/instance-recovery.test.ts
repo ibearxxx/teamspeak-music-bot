@@ -99,7 +99,7 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe("finite music CDN recovery", () => {
-  it("keeps Subsonic credentials outside queue state when opening and renewing", async () => {
+  it("keeps Subsonic credentials outside queue state and renews the selected quality", async () => {
     const bot = makeMusicBot("subsonic");
     const song = bot.queue.current();
     delete song.url;
@@ -107,7 +107,7 @@ describe("finite music CDN recovery", () => {
     bot.voteSkipUsers = new Set();
     bot.database = { addPlayHistory: vi.fn() };
     const httpHeaders = { userAgent: "tsmusicbot/1.0", accept: "application/json, */*" };
-    bot.provider.getSongUrl.mockResolvedValueOnce({ url: "https://server.test/rest/stream.view?t=first&s=salt", httpHeaders });
+    bot.provider.getSongUrl.mockResolvedValueOnce({ url: "https://server.test/rest/stream.view?t=first&s=salt", httpHeaders, quality: "higher" });
     const initial = bot.resolveAndPlay(song);
     await vi.advanceTimersByTimeAsync(120);
     await expect(initial).resolves.toBe(true);
@@ -119,6 +119,7 @@ describe("finite music CDN recovery", () => {
     bot.player.elapsed = 60.28;
     bot.player.emit("trackEnd");
     await flush();
+    expect(bot.provider.getSongUrl).toHaveBeenLastCalledWith(song.id, "higher", { refresh: true });
     expect(bot.player.play).toHaveBeenLastCalledWith("https://server.test/rest/stream.view?t=second&s=next", 60.28, 240, httpHeaders);
     expect(bot.queue.current().url).toBeUndefined();
   });
