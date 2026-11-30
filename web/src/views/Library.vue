@@ -2,6 +2,22 @@
   <div class="library-page">
     <h1 class="page-title">音乐库</h1>
 
+    <section v-if="subsonicAlbums.length > 0" class="section">
+      <h2 class="section-title">Subsonic 最近添加</h2>
+      <div class="playlist-grid">
+        <RouterLink
+          v-for="album in subsonicAlbums"
+          :key="album.id"
+          :to="{ name: 'album', params: { id: album.id }, query: { platform: 'subsonic' } }"
+          class="playlist-card hover-scale"
+        >
+          <CoverArt :url="album.coverUrl" :size="160" :radius="10" :show-shadow="true" />
+          <div class="playlist-name">{{ album.name }}</div>
+          <div class="playlist-count">{{ album.artist }}</div>
+        </RouterLink>
+      </div>
+    </section>
+
     <!-- 我的收藏 -->
     <section class="section" v-if="store.favoritedPlaylists.length > 0">
       <h2 class="section-title">
@@ -63,7 +79,7 @@
       </div>
     </section>
 
-    <div v-if="!historyLoading && userAvailable.length === 0 && history.length === 0" class="empty-state">
+    <div v-if="!historyLoading && subsonicAlbums.length === 0 && userAvailable.length === 0 && history.length === 0" class="empty-state">
       <Icon icon="mdi:music-box-outline" class="empty-icon" />
       <div>登录网易云或QQ音乐后，这里将显示你的歌单和播放记录</div>
     </div>
@@ -82,6 +98,7 @@ import SongCard from '../components/SongCard.vue';
 import SourceTabs from '../components/SourceTabs.vue';
 
 const store = usePlayerStore();
+const subsonicAlbums = computed(() => store.enabledProviders.includes('subsonic') ? store.subsonicLatestAlbums : []);
 
 const history = ref<Song[]>([]);
 const historyLoading = ref(true);

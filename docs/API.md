@@ -250,7 +250,7 @@ ProfileConfig:`{ avatarEnabled, descriptionEnabled, nicknameEnabled, awayStatusE
 | GET | `/album/:id` | `platform` | `{ songs: Song[] }` |
 | GET | `/playlist/:id` | `platform` | `{ songs: Song[] }` |
 | GET | `/playlist/:id/detail` | `platform` | `{ playlist: { id, name, description, coverUrl, songCount } }`(音源不支持时 501) |
-| GET | `/lyrics/:id` | `platform` | `{ lyrics }` |
+| GET | `/lyrics/:id` | `platform` | `{ lyrics }`（无时间戳的行带有 `synced: false` 和 `time: 0`） |
 | GET | `/recommend/playlists` | `platform` | `{ playlists }` |
 | GET | `/recommend/songs` | `platform` | `{ songs }`(每日推荐;非游客) |
 | GET | `/personal/fm` | `platform` | `{ songs }`(私人 FM;非游客) |
@@ -258,6 +258,7 @@ ProfileConfig:`{ avatarEnabled, descriptionEnabled, nicknameEnabled, awayStatusE
 | GET | `/bilibili/popular` | `limit`(默认 20) | `{ songs }` |
 | GET | `/bilibili/parts` | `bvid`(BV 号或视频链接) | `{ bvid, title, coverUrl, artist, parts }`(无此视频 404) |
 | GET | `/providers` | — | `{ enabled: Platform[], default: Platform }` |
+| GET | `/subsonic/latest-albums` | `limit`（默认 12，最多 500） | `{ albums }`（按添加时间由新到旧） |
 | GET | `/quality` | — | `{ netease, qq, bilibili, local, kugou, spotify, jellyfin, subsonic }` |
 | POST | `/quality` | `{ quality, platform? }`（能力 `quality`，省略 `platform` 时应用到支持该音质值的音源） | `{ success, quality }` |
 

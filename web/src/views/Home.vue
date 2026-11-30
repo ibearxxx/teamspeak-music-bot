@@ -63,14 +63,14 @@
       </div>
     </section>
 
-    <!-- Jellyfin: 最近添加 -->
-    <section class="section" v-if="store.jellyfinLatestAlbums.length > 0">
-      <h2 class="section-title">最近添加</h2>
+    <!-- 音乐库最近添加 -->
+    <section v-for="section in latestAlbumSections" :key="section.platform" class="section">
+      <h2 class="section-title">{{ section.title }}</h2>
       <div class="playlist-grid">
         <RouterLink
-          v-for="al in store.jellyfinLatestAlbums"
+          v-for="al in section.albums"
           :key="al.id"
-          :to="`/album/${al.id}?platform=jellyfin`"
+          :to="{ name: 'album', params: { id: al.id }, query: { platform: section.platform } }"
           class="playlist-card hover-scale"
         >
           <CoverArt :url="al.coverUrl" :size="160" :radius="10" :show-shadow="true" />
@@ -259,6 +259,10 @@ const userPlaylistsExpanded = ref(false);
 
 // Server-side source gate (enabledProviders).
 const enabled = (p: string) => store.enabledProviders.includes(p);
+const latestAlbumSections = computed(() => [
+  { platform: 'jellyfin', title: '最近添加', albums: store.jellyfinLatestAlbums },
+  { platform: 'subsonic', title: 'Subsonic 最近添加', albums: store.subsonicLatestAlbums },
+].filter(({ platform, albums }) => enabled(platform) && albums.length > 0));
 const fmCardCount = computed(() =>
   ['jellyfin', 'netease'].filter(enabled).length +
   (enabled('qq') && store.authStatus.qq ? 1 : 0) +

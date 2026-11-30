@@ -183,8 +183,8 @@ export function volumeToFactor(volume: number): number {
 }
 
 export interface PlayerEvents {
-  frame: (opusFrame: Buffer) => void;
-  trackEnd: () => void;
+  frame: (opusFrame: Buffer, decodedMs?: number) => void;
+  trackEnd: (reason?: "clean-eof") => void;
   error: (err: Error) => void;
 }
 
@@ -228,6 +228,7 @@ export class AudioPlayer extends EventEmitter {
   private static readonly BUFFER_HIGH_WATER = 640 * 1024;
   private static readonly BUFFER_LOW_WATER = 256 * 1024;
   private ffmpegPaused = false;
+  private ffmpegExitedCleanly = false;
   private spawnFailed = false;
   private consecutiveFailures = 0;
   private static readonly MAX_CONSECUTIVE_FAILURES = 3;
@@ -326,6 +327,7 @@ export class AudioPlayer extends EventEmitter {
       // 只有当前会话的进程结束才置空变量
       if (this.sessionId === currentSessionId) {
         this.ffmpeg = null;
+        this.ffmpegExitedCleanly = code === 0 && signal === null;
       }
     });
 
@@ -463,6 +465,7 @@ export class AudioPlayer extends EventEmitter {
       if (currentPid) globalActivePids.delete(currentPid);
       if (this.sessionId === sessionId) {
         this.ffmpeg = null;
+        this.ffmpegExitedCleanly = code === 0 && signal === null;
         if (this.currentTempDir === tempDirToCleanup) this.currentTempDir = null;
       }
       if (tempDirToCleanup) cleanupTempDir(tempDirToCleanup);
@@ -658,6 +661,7 @@ export class AudioPlayer extends EventEmitter {
 
     this.ffmpegPaused = false;
     this.spawnFailed = false;
+    this.ffmpegExitedCleanly = false;
     this.state = "idle";
     this.currentUrl = "";
     this.currentHttpHeaders = undefined;
@@ -816,7 +820,7 @@ export class AudioPlayer extends EventEmitter {
         this.state = "idle";
         if (!this.spawnFailed) {
           this.consecutiveFailures = 0;
-          this.emit("trackEnd");
+          this.emit("trackEnd", this.ffmpegExitedCleanly ? "clean-eof" : undefined);
         }
         return;
       }
@@ -848,7 +852,7 @@ export class AudioPlayer extends EventEmitter {
     try {
       const adjusted = this.applyVolume(pcmFrame);
       const opusFrame = this.encoder.encode(adjusted);
-      this.emit("frame", opusFrame);
+      this.emit("frame", opusFrame, FRAME_DURATION_MS);
       this.framesPlayed++;
       this.healthyFrames++;
       if (this.healthyFrames >= AudioPlayer.HEALTHY_FRAME_RESET) {

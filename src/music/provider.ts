@@ -200,6 +200,7 @@ export interface LyricLine {
   time: number; // seconds
   text: string;
   translation?: string;
+  synced?: boolean; // When false, time is 0 and clients render the lyrics without highlighting.
 }
 
 export interface SearchResult {

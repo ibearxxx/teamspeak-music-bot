@@ -14,6 +14,9 @@ const artistAlbums = [
 ];
 const urls: URL[] = [];
 let playlistFailure = false;
+let playlistDelay = 0;
+let topSongsByArtistId = false;
+let extensionProbeFailure = false;
 let redirectStatus: 301 | 302 | undefined;
 
 function send(res: ServerResponse, payload: object = {}) {
@@ -54,13 +57,19 @@ const server = createServer((req, res) => {
         artist: Number(p.get("artistCount")) > 0 && Number(p.get("artistOffset")) === 0 ? [artist] : [],
       } });
     }
-    case "/proxy/rest/getPlaylists.view":
+    case "/proxy/rest/getPlaylists.view": {
       if (playlistFailure) return send(res, { status: "failed", error: { code: 50, message: url.href } });
-      return send(res, { playlists: { playlist: [{ id: "list/一", name: "同步歌单", songCount: 1 }] } });
+      const respond = () => send(res, { playlists: { playlist: [{ id: "list/一", name: "同步歌单", songCount: 1 }] } });
+      if (playlistDelay) setTimeout(respond, playlistDelay);
+      else respond();
+      return;
+    }
     case "/proxy/rest/getPlaylist.view":
       return send(res, { playlist: { id: p.get("id"), name: "同步歌单", comment: "说明", entry: [song] } });
     case "/proxy/rest/getAlbum.view":
       return send(res, { album: { song: p.get("id") === "album-2" ? [song, { ...song, id: "track-2" }] : [song] } });
+    case "/proxy/rest/getAlbumList2.view":
+      return send(res, { albumList2: { album: artistAlbums.map((album) => ({ ...album, artist: artist.name })) } });
     case "/proxy/rest/getArtist.view":
       if (p.get("id") === "missing") return send(res, { status: "failed", error: { code: 70 } });
       return send(res, { artist: {
@@ -71,20 +80,32 @@ const server = createServer((req, res) => {
         ? send(res, { status: "failed", error: { code: 0 } })
         : send(res, { artistInfo2: { biography: "艺人介绍" } });
     case "/proxy/rest/getTopSongs.view":
-      return send(res, { topSongs: { song: p.get("artist") === artist.name ? [{ ...song, id: "top-1" }] : [] } });
+      return send(res, { topSongs: { song: p.get("artist") === artist.name ? [
+        { ...song, id: "wrong-artist", artistId: "other" },
+        { ...song, id: "top-1", artistId: "collaborator", artists: [{ id: artist.id }] },
+        ...(p.get("id") === "same-name" ? [{ ...song, id: "without-artist-id" }] : []),
+      ] : [] } });
+    case "/proxy/rest/getOpenSubsonicExtensions.view":
+      if (extensionProbeFailure) return res.writeHead(503).end();
+      return send(res, { openSubsonicExtensions: topSongsByArtistId ? [{ name: "topSongsByArtistId", versions: [1] }] : [] });
     case "/proxy/rest/getSong.view":
       return p.get("id") === "missing"
         ? send(res, { status: "failed", error: { code: 70 } })
-        : send(res, { song });
-    case "/proxy/rest/getLyricsBySongId.view":
-      return p.get("id") === "legacy"
+        : send(res, { song: p.get("id") === "legacy-plain" ? { ...song, title: "Plain" } : song });
+    case "/proxy/rest/getLyricsBySongId.view": {
+      const id = p.get("id");
+      const untimed = { lang: "und", synced: false, line: [{ value: "Unsynchronized lyrics" }, { value: "Next line" }] };
+      return id === "legacy" || id === "legacy-plain"
         ? send(res, { status: "failed", error: { code: 0 } })
-        : send(res, { lyricsList: { structuredLyrics: [
-            { lang: "und", synced: false, line: [{ value: "Unsynchronized lyrics" }] },
-            { lang: "zh", synced: true, line: [{ start: 1500, value: "歌词" }] },
+        : send(res, { lyricsList: { structuredLyrics: id === "plain" ? [untimed] : [
+            untimed, { lang: "zh", synced: true, offset: id === "offset-early" ? 250 : id === "offset-late" ? -250 : 0,
+              line: [{ start: 1500, value: "歌词" }] },
           ] } });
+    }
     case "/proxy/rest/getLyrics.view":
-      return send(res, { lyrics: { value: "[00:02.50]旧版歌词" } });
+      return send(res, { lyrics: { value: p.get("title") === "Plain" ? "First\r\n\r\nSecond" : "[00:02.50]旧版歌词" } });
+    case "/proxy/rest/scrobble.view":
+      return send(res);
     case "/proxy/rest/getCoverArt.view":
       res.setHeader("Content-Type", p.get("id") === "html" ? "text/html" : "image/png");
       return res.end("cover bytes");
@@ -107,7 +128,11 @@ beforeAll(async () => {
 beforeEach(() => {
   urls.length = 0;
   playlistFailure = false;
+  playlistDelay = 0;
+  topSongsByArtistId = false;
+  extensionProbeFailure = false;
   redirectStatus = undefined;
+  provider.configure({ serverUrl, username: "listener", password });
 });
 afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
@@ -229,6 +254,42 @@ describe("SubsonicProvider", () => {
       searchParams.get("artistCount"), searchParams.get("artistOffset"),
     ])).toEqual([["歌手", "2", "0", "2", "0"], ["歌手", "2", "2", "2", "2"]]);
     expect((await provider.search("同步")).playlists[0]).toMatchObject({ id: "list/一", platform: "subsonic" });
+    expect(urls.filter(({ pathname }) => pathname.endsWith("/getPlaylists.view"))).toHaveLength(1);
+  });
+
+  it("bounds the search wait on a cold playlist cache and refreshes it in the background", async () => {
+    playlistDelay = 950;
+    const searches = await Promise.all([provider.search("同步"), provider.search("同步")]);
+    for (const result of searches) {
+      expect(result.songs).not.toHaveLength(0);
+      expect(result.playlists).toEqual([]);
+    }
+    await vi.waitFor(async () => {
+      expect((await provider.search("同步")).playlists).toMatchObject([{ id: "list/一" }]);
+    }, { timeout: 2_000 });
+    expect(urls.filter(({ pathname }) => pathname.endsWith("/getPlaylists.view"))).toHaveLength(1);
+
+    provider.configure({ serverUrl, username: "listener", password: "incorrect" });
+    await expect(provider.search("同步")).rejects.toThrow("Subsonic 用户名或密码错误");
+    await vi.waitFor(() => expect(urls.filter(({ pathname }) => pathname.endsWith("/getPlaylists.view"))).toHaveLength(2));
+  });
+
+  it("returns the latest albums in server order via getAlbumList2", async () => {
+    await expect(provider.getLatestAlbums()).resolves.toEqual(artistAlbums.map((album) => ({
+      id: album.id, name: album.name, artist: artist.name, songCount: album.songCount,
+      coverUrl: album.coverArt ? `/api/music/subsonic/cover?id=${album.coverArt}` : "", platform: "subsonic",
+    })));
+    await expect(provider.getLatestAlbums(1)).resolves.toHaveLength(1);
+    const requests = urls.map(({ pathname, searchParams }) => [pathname, searchParams.get("type"), searchParams.get("size")]);
+    expect(requests).toEqual([
+      ["/proxy/rest/getAlbumList2.view", "newest", "12"],
+      ["/proxy/rest/getAlbumList2.view", "newest", "1"],
+    ]);
+  });
+
+  it("caps the latest-album request at the OpenSubsonic limit", async () => {
+    await provider.getLatestAlbums(900);
+    expect(urls[0].searchParams.get("size")).toBe("500");
   });
 
   it("loads an artist, albums and top songs through standard endpoints", async () => {
@@ -241,9 +302,97 @@ describe("SubsonicProvider", () => {
     const getArtist = urls.filter((url) => url.pathname.endsWith("/getArtist.view"));
     expect(getArtist.map((url) => url.searchParams.get("id"))).toEqual([artist.id]);
     const getTopSongs = urls.find((url) => url.pathname.endsWith("/getTopSongs.view"));
+    expect(getTopSongs?.searchParams.get("id")).toBe(artist.id);
     expect(getTopSongs?.searchParams.get("artist")).toBe(artist.name);
     expect(getTopSongs?.searchParams.get("count")).toBe("3");
     await expect(provider.getArtistDetail("missing")).resolves.toBeNull();
+  });
+
+  it("falls back to the requested artist's albums if a name lookup returns someone else's songs", async () => {
+    const result = await provider.getArtistSongs("same-name");
+    expect(result.map(({ id }) => id)).toEqual([song.id, "track-2"]);
+  });
+
+  it("accepts tracks without redundant artist metadata when the server honors artist IDs", async () => {
+    topSongsByArtistId = true;
+    expect((await provider.getArtistSongs("same-name")).map(({ id }) => id)).toEqual(["without-artist-id"]);
+  });
+
+  it("shares extension probes and caches positive and negative results for the current connection", async () => {
+    const probeCount = () => urls.filter(({ pathname }) => pathname.endsWith("/getOpenSubsonicExtensions.view")).length;
+    const getTracks = async () => (await provider.getArtistSongs("same-name")).map(({ id }) => id);
+    topSongsByArtistId = true;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await provider.getArtistSongs(artist.id);
+      expect(probeCount()).toBe(0);
+      expect(await Promise.all([getTracks(), getTracks()])).toEqual([["without-artist-id"], ["without-artist-id"]]);
+      expect(probeCount()).toBe(1);
+
+      topSongsByArtistId = false;
+      vi.advanceTimersByTime(59_999);
+      expect(await getTracks()).toEqual(["without-artist-id"]);
+      expect(probeCount()).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(await getTracks()).toEqual([song.id, "track-2"]);
+
+      topSongsByArtistId = true;
+      expect(await getTracks()).toEqual([song.id, "track-2"]);
+      expect(probeCount()).toBe(2);
+      provider.configure({ serverUrl, username: "listener", password });
+      expect(await getTracks()).toEqual(["without-artist-id"]);
+      expect(probeCount()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failed extension probe after 10 seconds", async () => {
+    const getTracks = async () => (await provider.getArtistSongs("same-name")).map(({ id }) => id);
+    topSongsByArtistId = true;
+    extensionProbeFailure = true;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      expect(await getTracks()).toEqual([song.id, "track-2"]);
+      extensionProbeFailure = false;
+      vi.advanceTimersByTime(9_999);
+      expect(await getTracks()).toEqual([song.id, "track-2"]);
+      vi.advanceTimersByTime(1);
+      expect(await getTracks()).toEqual(["without-artist-id"]);
+      expect(urls.filter(({ pathname }) => pathname.endsWith("/getOpenSubsonicExtensions.view"))).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([["offset-early", 1.25], ["offset-late", 1.75]] as const)(
+    "applies the structured lyric offset for %s", async (id, time) => {
+      await expect(provider.getLyrics(id)).resolves.toEqual([{ time, text: "歌词" }]);
+    },
+  );
+
+  it("preserves untimed structured lyrics and verse breaks in legacy lyrics", async () => {
+    await expect(provider.getLyrics("plain")).resolves.toEqual([
+      { time: 0, text: "Unsynchronized lyrics", synced: false },
+      { time: 0, text: "Next line", synced: false },
+    ]);
+    expect(urls).toHaveLength(1);
+    await expect(provider.getLyrics("legacy-plain")).resolves.toEqual([
+      { time: 0, text: "First", synced: false }, { time: 0, text: "", synced: false },
+      { time: 0, text: "Second", synced: false },
+    ]);
+  });
+
+  it("submits a scrobble against the original configured library only", async () => {
+    const report = provider.createScrobble(song.id);
+    await report(false);
+    await report(true);
+    expect(urls.map(({ pathname, searchParams }) => [pathname, searchParams.get("id"), searchParams.get("submission")]))
+      .toEqual([["/proxy/rest/scrobble.view", song.id, "false"], ["/proxy/rest/scrobble.view", song.id, "true"]]);
+    const beforeReconfigure = provider.createScrobble(song.id);
+    provider.configure({ serverUrl, username: "listener", password: "new-account" });
+    await beforeReconfigure(true);
+    expect(urls).toHaveLength(2);
   });
 
   it("keeps local songs and artist detail available without external metadata", async () => {

@@ -191,15 +191,18 @@ describe("music router provider gating (enabledProviders) + jellyfin endpoints",
   });
 });
 
-it("exposes Subsonic search, artists and covers only when enabled", async () => {
+it("exposes Subsonic search, artists, covers and recent albums only when enabled", async () => {
   const config = getDefaultConfig();
   const artist = { id: "artist/一", name: "Artist", platform: "subsonic", avatarUrl: "" };
   const song = { id: "track-1", platform: "subsonic", coverUrl: "/api/music/subsonic/cover?id=track-1" };
+  const album = { id: "album/1", name: "Album", artist: "Artist", songCount: 1, platform: "subsonic", coverUrl: song.coverUrl };
+  const latestAlbums = "/api/music/subsonic/latest-albums";
   const subsonic = Object.assign(fakeProvider("subsonic"), {
     getCover: vi.fn().mockResolvedValue({ data: Buffer.from("cover"), contentType: "image/png" }),
     getArtistDetail: vi.fn().mockResolvedValue(artist),
     getArtistSongs: vi.fn().mockResolvedValue([song]),
     getArtistAlbums: vi.fn().mockResolvedValue([]),
+    getLatestAlbums: vi.fn().mockResolvedValue([album]),
   });
   vi.mocked(subsonic.search).mockResolvedValue({ ...empty, songs: [song], artists: [artist] } as SearchResult);
   const app = express();
@@ -214,10 +217,12 @@ it("exposes Subsonic search, artists and covers only when enabled", async () => 
   const artistUrl = `/api/music/artist/${encodeURIComponent(artist.id)}?platform=subsonic`;
   await request(app).get(artistUrl).expect(400);
   await request(app).get(song.coverUrl).expect(400);
+  await request(app).get(latestAlbums).expect(400);
   await request(app).get("/api/music/search/all?q=hello").expect(200);
   expect(subsonic.search).not.toHaveBeenCalled();
   expect(subsonic.getArtistDetail).not.toHaveBeenCalled();
   expect(subsonic.getCover).not.toHaveBeenCalled();
+  expect(subsonic.getLatestAlbums).not.toHaveBeenCalled();
 
   config.enabledProviders = ["subsonic"];
   await request(app).get("/api/music/providers").expect(200, { enabled: ["subsonic", "local"], default: "subsonic" });
@@ -226,6 +231,10 @@ it("exposes Subsonic search, artists and covers only when enabled", async () => 
   expect(subsonic.getArtistDetail).toHaveBeenCalledWith(artist.id);
   await request(app).get(song.coverUrl).expect("Content-Type", /image\/png/).expect(200);
   expect(subsonic.getCover).toHaveBeenCalledWith("track-1");
+  await request(app).get(`${latestAlbums}?limit=5`).expect(200, { albums: [album] });
+  expect(subsonic.getLatestAlbums).toHaveBeenLastCalledWith(5);
+  await request(app).get(`${latestAlbums}?limit=-5`).expect(200, { albums: [album] });
+  expect(subsonic.getLatestAlbums).toHaveBeenLastCalledWith(undefined);
 });
 
 describe("music router POST /quality — persistence (#125)", () => {
