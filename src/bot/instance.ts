@@ -1277,7 +1277,7 @@ export class BotInstance extends EventEmitter {
       }
       // OpenSubsonic stream URLs carry reusable authentication parameters.
       if (song.platform !== "subsonic") song.url = result.url;
-      this.currentStream = { song, url: result.url, quality: selectedQuality, isTrial: result.trialDuration !== undefined };
+      this.currentStream = { song, url: result.url, quality: result.quality ?? selectedQuality, isTrial: result.trialDuration !== undefined };
     } catch (err) {
       if (isCancelled()) return false;
       this.logger.error({ err, songId: song.id }, "Failed to resolve URL");

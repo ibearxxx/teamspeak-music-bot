@@ -1,8 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import axios from "axios";
 import { subsonicRestUrl, type SubsonicConfig } from "../data/config.js";
+import type { Logger } from "../logger.js";
 import { parseLyrics } from "./netease.js";
-import { SongUrlUnavailable, type Album, type LyricLine, type MusicProvider, type Playlist, type Song } from "./provider.js";
+import {
+  SongUrlUnavailable, type Album, type Artist, type ArtistDetail, type AuthStatus, type LyricLine,
+  type MusicProvider, type Playlist, type SearchResult, type Song,
+} from "./provider.js";
 
 interface SubsonicSong {
   id: string;
@@ -26,8 +30,16 @@ interface SubsonicPlaylist extends SubsonicCollection {
   entry?: SubsonicSong[];
 }
 
+interface SubsonicArtist {
+  id: string;
+  name: string;
+  coverArt?: string;
+  albumCount?: number;
+  album?: SubsonicCollection[];
+}
+
 interface SearchResponse {
-  searchResult3?: { song?: SubsonicSong[]; album?: SubsonicCollection[] };
+  searchResult3?: { song?: SubsonicSong[]; album?: SubsonicCollection[]; artist?: SubsonicArtist[] };
 }
 
 interface StructuredLyrics {
@@ -39,6 +51,24 @@ const COVER_LIMIT = 8 * 1024 * 1024;
 const TIMEOUT = 20_000;
 const HTTP_HEADERS = { userAgent: "tsmusicbot/1.0", accept: "application/json, */*" };
 const COVER_PATH = "/api/music/subsonic/cover";
+const ARTIST_FALLBACK_ALBUMS = 5;
+const AUTH_SUCCESS_TTL_MS = 60_000;
+const AUTH_FAILURE_TTL_MS = 10_000;
+const STREAM_QUALITIES = {
+  direct: {},
+  standard: { format: "mp3", maxBitRate: 128 },
+  higher: { format: "mp3", maxBitRate: 192 },
+  exhigh: { format: "mp3", maxBitRate: 320 },
+  lossless: { format: "flac", maxBitRate: 0 },
+  hires: { format: "raw", maxBitRate: 0 },
+  jymaster: { format: "raw", maxBitRate: 0 },
+} as const;
+type SubsonicQuality = keyof typeof STREAM_QUALITIES;
+
+export function isSubsonicQuality(quality: unknown): quality is SubsonicQuality {
+  return typeof quality === "string" && Object.hasOwn(STREAM_QUALITIES, quality);
+}
+
 const http = axios.create({
   timeout: TIMEOUT,
   maxRedirects: 0,
@@ -65,11 +95,17 @@ function isCoverId(id: string): boolean {
 
 export class SubsonicProvider implements MusicProvider {
   readonly platform = "subsonic" as const;
+  private quality: SubsonicQuality = "direct";
+  // The artist page requests detail, tracks and albums in parallel.
+  private readonly pendingArtists = new Map<string, Promise<SubsonicArtist | undefined>>();
+  private authProbe?: { status: Promise<AuthStatus>; expiresAt: number };
 
-  constructor(private config: SubsonicConfig) {}
+  constructor(private config: SubsonicConfig, private readonly logger?: Pick<Logger, "debug">) {}
 
   configure(config: SubsonicConfig): void {
     this.config = config;
+    this.pendingArtists.clear();
+    this.authProbe = undefined;
   }
 
   private coverUrl(id?: string): string {
@@ -90,11 +126,26 @@ export class SubsonicProvider implements MusicProvider {
     };
   }
 
+  private mapAlbum(album: SubsonicCollection, artist = ""): Album {
+    return {
+      id: album.id, name: album.name, artist: album.artist ?? artist,
+      coverUrl: this.coverUrl(album.coverArt), songCount: album.songCount ?? 0, platform: this.platform,
+    };
+  }
+
+  private mapArtist(artist: SubsonicArtist): Artist {
+    return {
+      id: artist.id, name: artist.name, avatarUrl: this.coverUrl(artist.coverArt),
+      albumCount: artist.albumCount ?? artist.album?.length, platform: this.platform,
+    };
+  }
+
   private url(method: string, params: Record<string, string | number>, config = this.config): URL {
     const rest = subsonicRestUrl(config.serverUrl);
     if (!rest || !config.username || !config.password) {
       throw new SubsonicError("请填写有效的 Subsonic 服务器地址、用户名和密码");
     }
+    // The full URL contains replayable credentials (s and t). Never log it.
     const url = new URL(`${method}.view`, rest);
     const salt = randomBytes(16).toString("hex");
     const token = createHash("md5").update(config.password + salt, "utf8").digest("hex");
@@ -131,32 +182,44 @@ export class SubsonicProvider implements MusicProvider {
     }
   }
 
-  async search(query: string, limit = 20, offset = 0): Promise<{ songs: Song[]; playlists: Playlist[]; albums: Album[] }> {
+  async search(query: string, limit = 20, offset = 0): Promise<SearchResult> {
+    const term = typeof query === "string" ? query.trim() : "";
+    if (!term) return { songs: [], playlists: [], albums: [], artists: [] };
+
     limit = Math.min(100, Math.max(1, limit));
     offset = Math.max(0, offset);
     const config = this.config;
-    const params = { query, songCount: limit, songOffset: offset, albumCount: limit, albumOffset: offset, artistCount: 0 };
+    const params = {
+      query: term, songCount: limit, songOffset: offset, albumCount: limit, albumOffset: offset,
+      artistCount: limit, artistOffset: offset,
+    };
     const [result, playlists] = await Promise.all([
       this.request<SearchResponse>("search3", params, config),
-      this.listPlaylists(config).catch(() => []),
+      this.listPlaylists(config).catch((err: unknown) => {
+        this.logger?.debug({
+          endpoint: "getPlaylists",
+          reason: err instanceof SubsonicError ? err.message : "Subsonic 歌单读取失败",
+        }, "Subsonic playlist search degraded");
+        return [];
+      }),
     ]);
-    const playlistQuery = query.trim().toLowerCase();
+    const playlistQuery = term.toLowerCase();
     return {
       songs: (result.searchResult3?.song ?? []).map((song) => this.mapSong(song)),
-      albums: (result.searchResult3?.album ?? []).map((album) => ({
-        id: album.id, name: album.name, artist: album.artist ?? "",
-        coverUrl: this.coverUrl(album.coverArt), songCount: album.songCount ?? 0, platform: this.platform,
-      })),
+      albums: (result.searchResult3?.album ?? []).map((album) => this.mapAlbum(album)),
+      artists: (result.searchResult3?.artist ?? []).map((artist) => this.mapArtist(artist)),
       // The Subsonic search endpoint only covers tracks, albums and artists.
       playlists: playlists.filter((playlist) => playlist.name.toLowerCase().includes(playlistQuery)).slice(offset, offset + limit),
     };
   }
 
-  async getSongUrl(id: string) {
+  async getSongUrl(id: string, quality?: string) {
     if (!id) return null;
+    const selectedQuality = isSubsonicQuality(quality) ? quality : this.quality;
     try {
       // FFmpeg opens the stream directly and can issue Range requests.
-      return { url: this.url("stream", { id }).href, httpHeaders: HTTP_HEADERS };
+      const url = this.url("stream", { id, ...STREAM_QUALITIES[selectedQuality] });
+      return { url: url.href, quality: selectedQuality, httpHeaders: HTTP_HEADERS };
     } catch (err) {
       throw new SongUrlUnavailable({
         platform: this.platform, songId: id, code: "upstream_request_failed",
@@ -165,8 +228,11 @@ export class SubsonicProvider implements MusicProvider {
     }
   }
 
-  getQuality(): string { return "direct"; }
-  setQuality(): void {}
+  getQuality(): SubsonicQuality { return this.quality; }
+
+  setQuality(quality: string): void {
+    if (isSubsonicQuality(quality)) this.quality = quality;
+  }
 
   private async song(id: string, config = this.config): Promise<SubsonicSong | undefined> {
     const result = await this.request<{ song?: SubsonicSong }>("getSong", { id }, config);
@@ -203,13 +269,68 @@ export class SubsonicProvider implements MusicProvider {
   }
 
   async getAlbumSongs(id: string): Promise<Song[]> {
+    return this.albumSongs(id, this.config);
+  }
+
+  private async albumSongs(id: string, config: SubsonicConfig): Promise<Song[]> {
     try {
-      const { album } = await this.request<{ album?: { song?: SubsonicSong[] } }>("getAlbum", { id });
+      const { album } = await this.request<{ album?: { song?: SubsonicSong[] } }>("getAlbum", { id }, config);
       return (album?.song ?? []).map((song) => this.mapSong(song));
     } catch (err) {
       if (err instanceof SubsonicError && err.code === 70) return [];
       throw err;
     }
+  }
+
+  private async getArtist(id: string): Promise<SubsonicArtist | undefined> {
+    const pending = this.pendingArtists.get(id);
+    if (pending) return pending;
+    const request = this.request<{ artist?: SubsonicArtist }>("getArtist", { id })
+      .then(({ artist }) => artist)
+      .catch((err: unknown) => {
+        if (err instanceof SubsonicError && err.code === 70) return undefined;
+        throw err;
+      });
+    this.pendingArtists.set(id, request);
+    try {
+      return await request;
+    } finally {
+      if (this.pendingArtists.get(id) === request) this.pendingArtists.delete(id);
+    }
+  }
+
+  async getArtistDetail(id: string): Promise<ArtistDetail | null> {
+    const config = this.config;
+    const artist = await this.getArtist(id);
+    if (!artist) return null;
+    const info = await this.request<{ artistInfo2?: { biography?: string } }>(
+      "getArtistInfo2", { id, count: 0 }, config,
+    ).catch(() => undefined);
+    return { ...this.mapArtist(artist), description: info?.artistInfo2?.biography };
+  }
+
+  async getArtistAlbums(id: string, limit = Infinity): Promise<Album[]> {
+    const artist = await this.getArtist(id);
+    if (!artist?.album) return [];
+    return artist.album.slice(0, Math.max(0, limit)).map((album) => this.mapAlbum(album, artist.name));
+  }
+
+  async getArtistSongs(id: string, limit = 50): Promise<Song[]> {
+    if (limit <= 0) return [];
+    const config = this.config;
+    const artist = await this.getArtist(id);
+    if (!artist) return [];
+    const result = await this.request<{ topSongs?: { song?: SubsonicSong[] } }>(
+      "getTopSongs", { artist: artist.name, count: limit }, config,
+    ).catch(() => undefined);
+    const topSongs = result?.topSongs?.song ?? [];
+    if (topSongs.length) return topSongs.slice(0, limit).map((song) => this.mapSong(song));
+
+    // Some servers need an external metadata service to populate getTopSongs.
+    const albums = await Promise.allSettled((artist.album ?? []).slice(0, ARTIST_FALLBACK_ALBUMS)
+      .map((album) => this.albumSongs(album.id, config)));
+    const songs = albums.flatMap((album) => album.status === "fulfilled" ? album.value : []);
+    return [...new Map(songs.map((song) => [song.id, song])).values()].slice(0, limit);
   }
 
   private async listPlaylists(config: SubsonicConfig): Promise<Playlist[]> {
@@ -271,8 +392,18 @@ export class SubsonicProvider implements MusicProvider {
     return id ? this.getCover(id, 200).then((cover) => cover?.data ?? null) : undefined;
   }
 
-  async getAuthStatus() {
-    return { loggedIn: (await this.testConnection()).ok };
+  getAuthStatus(): Promise<AuthStatus> {
+    if (this.authProbe && Date.now() < this.authProbe.expiresAt) return this.authProbe.status;
+
+    const probe = this.testConnection().then(({ ok: loggedIn }) => {
+      // configure() can replace the connection while this ping is in flight.
+      if (this.authProbe?.status === probe) {
+        this.authProbe.expiresAt = Date.now() + (loggedIn ? AUTH_SUCCESS_TTL_MS : AUTH_FAILURE_TTL_MS);
+      }
+      return { loggedIn };
+    });
+    this.authProbe = { status: probe, expiresAt: Infinity };
+    return probe;
   }
 
   async getQrCode(): Promise<never> { throw new Error("请在设置中配置 Subsonic 连接"); }

@@ -82,6 +82,7 @@ export interface AudioQualityConfig {
   bilibili: string;
   kugou: string;
   jellyfin: string;
+  subsonic: string;
 }
 
 export interface VoiceDuckingConfig {
@@ -289,6 +290,7 @@ export function getDefaultConfig(): BotConfig {
       bilibili: "high",
       kugou: "128",
       jellyfin: "direct",
+      subsonic: "direct",
     },
     enabledProviders: ["netease", "qq", "bilibili", "youtube", "kugou"],
     defaultPlatform: null,
@@ -522,6 +524,7 @@ export function loadConfig(path: string): BotConfig {
       bilibili: coerceQuality(partialAq.bilibili, defaults.audioQuality.bilibili),
       kugou: coerceQuality(partialAq.kugou, defaults.audioQuality.kugou),
       jellyfin: coerceQuality(partialAq.jellyfin, defaults.audioQuality.jellyfin),
+      subsonic: coerceQuality(partialAq.subsonic, defaults.audioQuality.subsonic),
     };
 
     return {

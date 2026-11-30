@@ -108,7 +108,7 @@ async function main() {
   // cookies; a Jellyfin server that is unreachable at boot must not block
   // startup — the provider authenticates lazily on first use.
   const jellyfinProvider = new JellyfinProvider(logger);
-  const subsonicProvider = new SubsonicProvider(config.subsonic);
+  const subsonicProvider = new SubsonicProvider(config.subsonic, logger);
   jellyfinProvider.configure(config.jellyfin);
   const jellyfinAuth = cookieStore.load("jellyfin");
   if (jellyfinAuth) jellyfinProvider.setCookie(jellyfinAuth);
@@ -122,6 +122,7 @@ async function main() {
   bilibiliProvider.setQuality(config.audioQuality.bilibili);
   kugouProvider.setQuality(config.audioQuality.kugou);
   jellyfinProvider.setQuality(config.audioQuality.jellyfin);
+  subsonicProvider.setQuality(config.audioQuality.subsonic);
 
   const permissions = createPermissionStore(db.db);
 

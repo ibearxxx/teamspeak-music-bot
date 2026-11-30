@@ -1,13 +1,20 @@
 import { createHash } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SubsonicProvider } from "./subsonic.js";
 import { subsonicRestUrl } from "../data/config.js";
 
 const password = "测试密码& +";
 const song = { id: "track-歌+1", title: "测试曲", artist: "演唱者", album: "专辑", duration: 190, coverArt: "tr-123" };
+const artist = { id: "artist/一", name: "Artist & Group", coverArt: "ar-1", albumCount: 2 };
+const artistAlbums = [
+  { id: "album-1", name: "第一张", songCount: 1, coverArt: "al-1" },
+  { id: "album-2", name: "第二张", songCount: 2 },
+];
 const urls: URL[] = [];
+let playlistFailure = false;
+let redirectStatus: 301 | 302 | undefined;
 
 function send(res: ServerResponse, payload: object = {}) {
   res.setHeader("Content-Type", "application/json");
@@ -29,6 +36,10 @@ const server = createServer((req, res) => {
     send(res, { status: "failed", error: { code: 40, message: url.href } });
     return;
   }
+  if (redirectStatus && url.pathname.startsWith("/proxy/rest/")) {
+    res.writeHead(redirectStatus, { Location: `/redirect-target${url.search}` }).end();
+    return;
+  }
   switch (url.pathname) {
     case "/proxy/rest/ping.view":
       return send(res);
@@ -40,14 +51,27 @@ const server = createServer((req, res) => {
         song: candidates.slice(offset, offset + count),
         album: Number(p.get("albumCount")) > 0 && Number(p.get("albumOffset")) === 0
           ? [{ id: "album-1", name: "专辑", songCount: 1, coverArt: "al-1" }] : [],
+        artist: Number(p.get("artistCount")) > 0 && Number(p.get("artistOffset")) === 0 ? [artist] : [],
       } });
     }
     case "/proxy/rest/getPlaylists.view":
+      if (playlistFailure) return send(res, { status: "failed", error: { code: 50, message: url.href } });
       return send(res, { playlists: { playlist: [{ id: "list/一", name: "同步歌单", songCount: 1 }] } });
     case "/proxy/rest/getPlaylist.view":
       return send(res, { playlist: { id: p.get("id"), name: "同步歌单", comment: "说明", entry: [song] } });
     case "/proxy/rest/getAlbum.view":
-      return send(res, { album: { song: [song] } });
+      return send(res, { album: { song: p.get("id") === "album-2" ? [song, { ...song, id: "track-2" }] : [song] } });
+    case "/proxy/rest/getArtist.view":
+      if (p.get("id") === "missing") return send(res, { status: "failed", error: { code: 70 } });
+      return send(res, { artist: {
+        ...artist, id: p.get("id"), name: p.get("id") === "fallback" ? "Local Artist" : artist.name, album: artistAlbums,
+      } });
+    case "/proxy/rest/getArtistInfo2.view":
+      return p.get("id") === "fallback"
+        ? send(res, { status: "failed", error: { code: 0 } })
+        : send(res, { artistInfo2: { biography: "艺人介绍" } });
+    case "/proxy/rest/getTopSongs.view":
+      return send(res, { topSongs: { song: p.get("artist") === artist.name ? [{ ...song, id: "top-1" }] : [] } });
     case "/proxy/rest/getSong.view":
       return p.get("id") === "missing"
         ? send(res, { status: "failed", error: { code: 70 } })
@@ -80,7 +104,11 @@ beforeAll(async () => {
   serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/proxy/rest/`;
   provider = new SubsonicProvider({ serverUrl, username: "listener", password });
 });
-beforeEach(() => { urls.length = 0; });
+beforeEach(() => {
+  urls.length = 0;
+  playlistFailure = false;
+  redirectStatus = undefined;
+});
 afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
 describe("SubsonicProvider", () => {
@@ -94,17 +122,134 @@ describe("SubsonicProvider", () => {
     expect(subsonicRestUrl("https://user:pass@host/rest")).toBeNull();
   });
 
+  it.each([301, 302] as const)("rejects HTTP %i without following redirects from ping or cover requests", async (status) => {
+    redirectStatus = status;
+    const message = `Subsonic 请求失败（HTTP ${status}）`;
+
+    await expect(provider.testConnection()).resolves.toEqual({ ok: false, error: message });
+    await expect(provider.getCover("tr-123")).rejects.toMatchObject({ message });
+    expect(urls.map(({ pathname }) => pathname)).toEqual(["/proxy/rest/ping.view", "/proxy/rest/getCoverArt.view"]);
+  });
+
+  it("coalesces concurrent pings, caches successes for 60 seconds, and always tests explicit credentials", async () => {
+    const config = { serverUrl, username: "listener", password };
+    const client = new SubsonicProvider(config);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const statuses = await Promise.all([client.getAuthStatus(), client.getAuthStatus()]);
+      expect(statuses).toEqual([{ loggedIn: true }, { loggedIn: true }]);
+      vi.advanceTimersByTime(59_999);
+      await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: true });
+      expect(urls).toHaveLength(1);
+
+      await expect(client.testConnection({ ...config, password: "wrong" })).resolves.toMatchObject({ ok: false });
+      await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: true });
+      expect(urls).toHaveLength(2);
+
+      vi.advanceTimersByTime(1);
+      await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: true });
+      expect(urls).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("expires failed pings after 10 seconds and forgets them when settings change", async () => {
+    const config = { serverUrl, username: "listener", password };
+    const client = new SubsonicProvider({ ...config, password: "wrong" });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: false });
+      vi.advanceTimersByTime(9_999);
+      await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: false });
+      expect(urls).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: false });
+      expect(urls).toHaveLength(2);
+
+      client.configure(config);
+      await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: true });
+      expect(urls).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not use the result of a ping from the previous configuration", async () => {
+    const config = { serverUrl, username: "listener", password };
+    const client = new SubsonicProvider(config);
+    let completeOldPing!: (value: { ok: boolean }) => void;
+    vi.spyOn(client, "testConnection").mockImplementationOnce(() => new Promise((resolve) => {
+      completeOldPing = resolve;
+    }));
+    const oldStatus = client.getAuthStatus();
+    client.configure({ ...config, password: "wrong" });
+    await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: false });
+    completeOldPing({ ok: true });
+    await oldStatus;
+    await expect(client.getAuthStatus()).resolves.toEqual({ loggedIn: false });
+    expect(urls).toHaveLength(1);
+  });
+
+  it("does not request metadata or playlists for blank searches", async () => {
+    await expect(provider.search("")).resolves.toEqual({ songs: [], albums: [], artists: [], playlists: [] });
+    await expect(provider.search(" \t ")).resolves.toEqual({ songs: [], albums: [], artists: [], playlists: [] });
+    expect(urls).toHaveLength(0);
+  });
+
+  it("keeps successful search results and logs a sanitized playlist failure", async () => {
+    const debug = vi.fn();
+    const client = new SubsonicProvider({ serverUrl, username: "listener", password }, { debug });
+    playlistFailure = true;
+    const result = await client.search(" 歌手 ");
+    expect(result.songs).not.toHaveLength(0);
+    expect(result.albums).not.toHaveLength(0);
+    expect(result.artists).not.toHaveLength(0);
+    expect(result.playlists).toEqual([]);
+    expect(debug).toHaveBeenCalledExactlyOnceWith(
+      { endpoint: "getPlaylists", reason: "Subsonic 账户无权执行此操作" },
+      "Subsonic playlist search degraded",
+    );
+    expect(urls.find((url) => url.pathname.endsWith("/search3.view"))?.searchParams.get("query")).toBe("歌手");
+  });
+
   it("uses standard counts and offsets for search3", async () => {
     const first = await provider.search("歌手", 2);
     const second = await provider.search("歌手", 2, 2);
     expect(first.songs.map(({ id }) => id)).toEqual(["track-0", "track-1"]);
     expect(second.songs.map(({ id }) => id)).toEqual(["track-2", "track-3"]);
     expect(first.albums[0]).toMatchObject({ platform: "subsonic", coverUrl: "/api/music/subsonic/cover?id=al-1" });
+    expect(first.artists).toEqual([{
+      id: artist.id, name: artist.name, albumCount: 2, avatarUrl: "/api/music/subsonic/cover?id=ar-1", platform: "subsonic",
+    }]);
+    expect(second.artists).toEqual([]);
     const searches = urls.filter((url) => url.pathname.endsWith("search3.view"));
     expect(searches.map(({ searchParams }) => [
       searchParams.get("query"), searchParams.get("songCount"), searchParams.get("songOffset"),
-    ])).toEqual([["歌手", "2", "0"], ["歌手", "2", "2"]]);
+      searchParams.get("artistCount"), searchParams.get("artistOffset"),
+    ])).toEqual([["歌手", "2", "0", "2", "0"], ["歌手", "2", "2", "2", "2"]]);
     expect((await provider.search("同步")).playlists[0]).toMatchObject({ id: "list/一", platform: "subsonic" });
+  });
+
+  it("loads an artist, albums and top songs through standard endpoints", async () => {
+    const [detail, albums, top] = await Promise.all([
+      provider.getArtistDetail(artist.id), provider.getArtistAlbums(artist.id, 1), provider.getArtistSongs(artist.id, 3),
+    ]);
+    expect(detail).toMatchObject({ id: artist.id, name: artist.name, albumCount: 2, description: "艺人介绍" });
+    expect(albums).toEqual([expect.objectContaining({ id: "album-1", artist: artist.name, platform: "subsonic" })]);
+    expect(top).toEqual([expect.objectContaining({ id: "top-1", platform: "subsonic" })]);
+    const getArtist = urls.filter((url) => url.pathname.endsWith("/getArtist.view"));
+    expect(getArtist.map((url) => url.searchParams.get("id"))).toEqual([artist.id]);
+    const getTopSongs = urls.find((url) => url.pathname.endsWith("/getTopSongs.view"));
+    expect(getTopSongs?.searchParams.get("artist")).toBe(artist.name);
+    expect(getTopSongs?.searchParams.get("count")).toBe("3");
+    await expect(provider.getArtistDetail("missing")).resolves.toBeNull();
+  });
+
+  it("keeps local songs and artist detail available without external metadata", async () => {
+    await expect(provider.getArtistDetail("fallback")).resolves.toMatchObject({ name: "Local Artist" });
+    const tracks = await provider.getArtistSongs("fallback", 3);
+    expect(tracks.map(({ id }) => id)).toEqual([song.id, "track-2"]);
   });
 
   it("loads albums, playlists, song details and both lyric APIs", async () => {
@@ -122,6 +267,10 @@ describe("SubsonicProvider", () => {
 
   it("opens the authenticated stream with a Range request and serves only image covers", async () => {
     const stream = await provider.getSongUrl(song.id);
+    expect(stream?.quality).toBe("direct");
+    const defaults = new URL(stream!.url).searchParams;
+    expect(defaults.has("format")).toBe(false);
+    expect(defaults.has("maxBitRate")).toBe(false);
     expect(urls).toHaveLength(0);
     const response = await fetch(stream!.url, { headers: {
       Range: "bytes=0-4", "User-Agent": stream!.httpHeaders.userAgent, Accept: stream!.httpHeaders.accept,
@@ -134,5 +283,33 @@ describe("SubsonicProvider", () => {
     const requestCount = urls.length;
     await expect(provider.getCover("al-https://example.test/cover.jpg")).resolves.toBeNull();
     expect(urls).toHaveLength(requestCount);
+  });
+
+  it.each([
+    ["standard", "mp3", "128"],
+    ["higher", "mp3", "192"],
+    ["exhigh", "mp3", "320"],
+    ["lossless", "flac", "0"],
+    ["hires", "raw", "0"],
+    ["jymaster", "raw", "0"],
+  ])("maps %s to standard stream parameters", async (quality, format, maxBitRate) => {
+    const client = new SubsonicProvider({ serverUrl, username: "listener", password });
+    client.setQuality(quality);
+    client.setQuality("unsupported");
+    expect(client.getQuality()).toBe(quality);
+    const stream = await client.getSongUrl(song.id);
+    expect(stream?.quality).toBe(quality);
+    const params = new URL(stream!.url).searchParams;
+    expect(params.get("format")).toBe(format);
+    expect(params.get("maxBitRate")).toBe(maxBitRate);
+  });
+
+  it("honors an explicit stream quality without changing the provider setting", async () => {
+    const client = new SubsonicProvider({ serverUrl, username: "listener", password });
+    client.setQuality("exhigh");
+    const renewed = await client.getSongUrl(song.id, "standard");
+    expect(renewed?.quality).toBe("standard");
+    expect(new URL(renewed!.url).searchParams.get("maxBitRate")).toBe("128");
+    expect(client.getQuality()).toBe("exhigh");
   });
 });
