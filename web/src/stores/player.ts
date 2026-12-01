@@ -926,7 +926,7 @@ export const usePlayerStore = defineStore('player', {
         biliPromise,
         ...jellyfinPromises,
         has('subsonic')
-          ? axios.get('/api/music/subsonic/latest-albums')
+          ? axios.get('/api/music/subsonic/latest-albums', { params: { limit: 10 } })
           : Promise.resolve({ data: { albums: [] } }),
         newAuth.subsonic
           ? axios.get('/api/music/user/playlists', { params: { platform: 'subsonic' } })
