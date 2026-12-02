@@ -129,6 +129,9 @@ export class SubsonicProvider implements MusicProvider {
   }
 
   private coverUrl(id?: string): string {
+    // Some servers hand back a ready-made absolute URL instead of an opaque cover
+    // id; pass it straight through so clients can load it.
+    if (id && /^https?:\/\//i.test(id)) return id;
     return id && isCoverId(id) ? `${COVER_PATH}?${new URLSearchParams({ id })}` : "";
   }
 
