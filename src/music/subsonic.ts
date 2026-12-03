@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import axios from "axios";
 import { subsonicRestUrl, type SubsonicConfig } from "../data/config.js";
 import type { Logger } from "../logger.js";
@@ -36,6 +38,7 @@ interface SubsonicArtist {
   id: string;
   name: string;
   coverArt?: string;
+  artistImageUrl?: string;
   albumCount?: number;
   album?: SubsonicCollection[];
 }
@@ -56,8 +59,10 @@ interface PlaylistSearchCache {
   refresh?: Promise<Playlist[]>;
 }
 
-const RASTER_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp"]);
+const RASTER_TYPES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp"]);
 const COVER_LIMIT = 8 * 1024 * 1024;
+const COVER_REDIRECT_LIMIT = 3;
+const COVER_TOTAL_TIMEOUT_MS = 10_000;
 const TIMEOUT = 20_000;
 const HTTP_HEADERS = { userAgent: "tsmusicbot/1.0", accept: "application/json, */*" };
 const COVER_PATH = "/api/music/subsonic/cover";
@@ -109,6 +114,43 @@ function isCoverId(id: string): boolean {
   return !!id.trim() && id.length <= 1024 && !/[\x00-\x1f\x7f\\]/u.test(id) && !id.includes("://") && !id.trimStart().startsWith("//");
 }
 
+function absoluteHttpUrl(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const url = new URL(trimmed);
+    return (url.protocol === "http:" || url.protocol === "https:") && !!url.hostname ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isForbiddenAddress(address: string): boolean {
+  const version = isIP(address);
+  if (version === 4) {
+    const [a, b] = address.split(".").map(Number);
+    return a === 0 || a === 127 || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  if (version === 6) {
+    const v6 = address.toLowerCase();
+    if (v6.startsWith("::ffff:")) return isForbiddenAddress(v6.slice(7));
+    return v6 === "::" || v6 === "::1" || v6.startsWith("fe80") || v6.startsWith("ff");
+  }
+  return true;
+}
+
+async function isAllowedCoverHost(hostname: string): Promise<boolean> {
+  const bare = hostname.replace(/^\[|\]$/g, "");
+  if (!bare) return false;
+  if (isIP(bare)) return !isForbiddenAddress(bare);
+  try {
+    const records = await lookup(bare, { all: true, verbatim: true });
+    return records.length > 0 && records.every((record) => !isForbiddenAddress(record.address));
+  } catch {
+    return false;
+  }
+}
+
 export class SubsonicProvider implements MusicProvider {
   readonly platform = "subsonic" as const;
   private quality: SubsonicQuality = "direct";
@@ -157,8 +199,9 @@ export class SubsonicProvider implements MusicProvider {
   }
 
   private mapArtist(artist: SubsonicArtist): Artist {
+    const image = absoluteHttpUrl(artist.artistImageUrl) ?? artist.coverArt;
     return {
-      id: artist.id, name: artist.name, avatarUrl: this.coverUrl(artist.coverArt),
+      id: artist.id, name: artist.name, avatarUrl: this.coverUrl(image),
       albumCount: artist.albumCount ?? artist.album?.length, platform: this.platform,
     };
   }
@@ -477,16 +520,34 @@ export class SubsonicProvider implements MusicProvider {
 
   async getCover(id: string, size = 300): Promise<{ data: Buffer; contentType: string } | null> {
     if (!isCoverId(id)) return null;
-    const url = this.url("getCoverArt", { id, size });
+    return this.fetchCover(this.url("getCoverArt", { id, size }));
+  }
+
+  private async fetchCover(url: URL, hops = 0, deadline = Date.now() + COVER_TOTAL_TIMEOUT_MS): Promise<{ data: Buffer; contentType: string } | null> {
+    if (Date.now() >= deadline) return null;
     try {
       const res = await http.get<Buffer>(url.href, {
         responseType: "arraybuffer", maxContentLength: COVER_LIMIT,
-        validateStatus: (status) => status === 200 || status === 204 || status === 404,
+        timeout: Math.max(1, deadline - Date.now()),
+        validateStatus: (status) => (status >= 200 && status < 400) || status === 404,
       });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers["location"];
+        if (hops >= COVER_REDIRECT_LIMIT || !location) return null;
+        let next: URL;
+        try {
+          next = new URL(String(location), url);
+        } catch {
+          return null;
+        }
+        if ((next.protocol !== "http:" && next.protocol !== "https:") || next.username || next.password) return null;
+        if (!(await isAllowedCoverHost(next.hostname))) return null;
+        return this.fetchCover(next, hops + 1, deadline);
+      }
       const contentType = String(res.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
       return res.status === 200 && RASTER_TYPES.has(contentType) ? { data: res.data, contentType } : null;
-    } catch (err) {
-      throw requestError(err);
+    } catch {
+      return null;
     }
   }
 
