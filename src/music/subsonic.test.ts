@@ -18,6 +18,7 @@ let playlistDelay = 0;
 let topSongsByArtistId = false;
 let extensionProbeFailure = false;
 let redirectStatus: 301 | 302 | undefined;
+let artistImageUrl: string | undefined;
 
 function send(res: ServerResponse, payload: object = {}) {
   res.setHeader("Content-Type", "application/json");
@@ -54,7 +55,7 @@ const server = createServer((req, res) => {
         song: candidates.slice(offset, offset + count),
         album: Number(p.get("albumCount")) > 0 && Number(p.get("albumOffset")) === 0
           ? [{ id: "album-1", name: "专辑", songCount: 1, coverArt: "al-1" }] : [],
-        artist: Number(p.get("artistCount")) > 0 && Number(p.get("artistOffset")) === 0 ? [artist] : [],
+        artist: Number(p.get("artistCount")) > 0 && Number(p.get("artistOffset")) === 0 ? [{ ...artist, artistImageUrl }] : [],
       } });
     }
     case "/proxy/rest/getPlaylists.view": {
@@ -107,7 +108,7 @@ const server = createServer((req, res) => {
     case "/proxy/rest/scrobble.view":
       return send(res);
     case "/proxy/rest/getCoverArt.view":
-      res.setHeader("Content-Type", p.get("id") === "html" ? "text/html" : "image/png");
+      res.setHeader("Content-Type", p.get("id") === "html" ? "text/html" : p.get("id") === "jpg" ? "image/jpg" : "image/png");
       return res.end("cover bytes");
     case "/proxy/rest/stream.view":
       if (req.headers.range !== "bytes=0-4") return res.writeHead(416).end();
@@ -132,6 +133,7 @@ beforeEach(() => {
   topSongsByArtistId = false;
   extensionProbeFailure = false;
   redirectStatus = undefined;
+  artistImageUrl = undefined;
   provider.configure({ serverUrl, username: "listener", password });
 });
 afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
@@ -147,13 +149,25 @@ describe("SubsonicProvider", () => {
     expect(subsonicRestUrl("https://user:pass@host/rest")).toBeNull();
   });
 
-  it.each([301, 302] as const)("rejects HTTP %i without following redirects from ping or cover requests", async (status) => {
+  it.each([301, 302] as const)("rejects HTTP %i from API calls and never follows a cover redirect to a loopback host", async (status) => {
     redirectStatus = status;
     const message = `Subsonic 请求失败（HTTP ${status}）`;
 
     await expect(provider.testConnection()).resolves.toEqual({ ok: false, error: message });
-    await expect(provider.getCover("tr-123")).rejects.toMatchObject({ message });
+    await expect(provider.getCover("tr-123")).resolves.toBeNull();
     expect(urls.map(({ pathname }) => pathname)).toEqual(["/proxy/rest/ping.view", "/proxy/rest/getCoverArt.view"]);
+  });
+
+  it("maps artist art from artistImageUrl when the server sends an absolute URL", async () => {
+    artistImageUrl = "https://img.example.test/artist.jpg";
+    const result = await provider.search("歌手", 1);
+    expect(result.artists?.[0]?.avatarUrl).toBe("https://img.example.test/artist.jpg");
+  });
+
+  it("falls back to coverArt when artistImageUrl only carries an opaque id", async () => {
+    artistImageUrl = "ar-1";
+    const result = await provider.search("歌手", 1);
+    expect(result.artists?.[0]?.avatarUrl).toBe("/api/music/subsonic/cover?id=ar-1");
   });
 
   it("coalesces concurrent pings, caches successes for 60 seconds, and always tests explicit credentials", async () => {
@@ -432,6 +446,10 @@ describe("SubsonicProvider", () => {
     const requestCount = urls.length;
     await expect(provider.getCover("al-https://example.test/cover.jpg")).resolves.toBeNull();
     expect(urls).toHaveLength(requestCount);
+  });
+
+  it("accepts image/jpg covers", async () => {
+    await expect(provider.getCover("jpg")).resolves.toMatchObject({ contentType: "image/jpg" });
   });
 
   it.each([
