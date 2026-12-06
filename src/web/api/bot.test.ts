@@ -711,11 +711,12 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
     const originalSources = [...config.enabledProviders];
     const connection = { serverUrl: "https://music.example.com/rest", username: "listener", password: "secret" };
     const enabled = await request(app).post("/api/bot/settings")
-      .send({ subsonic: { ...connection, enabled: true }, defaultPlatform: "subsonic" }).expect(200);
+      .send({ subsonic: connection, enabledProviders: [...originalSources, "subsonic"], defaultPlatform: "subsonic" })
+      .expect(200);
     expect(enabled.body.enabledProviders).toEqual([...originalSources, "subsonic"]);
     expect(enabled.body.defaultPlatform).toBe("subsonic");
     expect(enabled.body.subsonic).toEqual({
-      enabled: true, serverUrl: connection.serverUrl, username: connection.username, hasPassword: true,
+      serverUrl: connection.serverUrl, username: connection.username, hasPassword: true,
     });
     const settings = await request(app).get("/api/bot/settings").expect(200);
     expect(settings.body.subsonic).toEqual(enabled.body.subsonic);
@@ -725,8 +726,13 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
     await request(app).post("/api/bot/settings")
       .send({ subsonic: { serverUrl: "https://other.example.com", password: "" } }).expect(400);
     expect(subsonicConfigureCalls).toHaveLength(1);
+
+    const untouched = await request(app).post("/api/bot/settings")
+      .send({ subsonic: { password: "" } }).expect(200);
+    expect(untouched.body.enabledProviders).toEqual([...originalSources, "subsonic"]);
+
     const disabled = await request(app).post("/api/bot/settings")
-      .send({ subsonic: { enabled: false, password: "" } }).expect(200);
+      .send({ subsonic: { password: "" }, enabledProviders: originalSources }).expect(200);
     expect(disabled.body.enabledProviders).toEqual(originalSources);
     expect(disabled.body.defaultPlatform).toBeNull();
     expect(subsonicConfigureCalls[1]).toEqual(connection);

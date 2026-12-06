@@ -357,9 +357,7 @@ export function loadConfig(path: string): BotConfig {
     backupCorruptConfig(path);
     return defaults;
   }
-  const { navidrome: legacyNavidrome, ...partial } = parsed as Partial<BotConfig> & {
-    navidrome?: Partial<SubsonicConfig>;
-  };
+  const partial = parsed as Partial<BotConfig>;
 
   {
     // Normalize/sanitize guestMode on load. The WRITE path (POST /api/bot/settings)
@@ -442,17 +440,13 @@ export function loadConfig(path: string): BotConfig {
     };
 
     const configuredSubsonic = mergeSubsonicConfig(defaults.subsonic, partial.subsonic ?? {});
-    const legacySubsonic = mergeSubsonicConfig(defaults.subsonic, legacyNavidrome ?? {});
-    const migrateNavidrome = !configuredSubsonic.serverUrl && !configuredSubsonic.username && !configuredSubsonic.password &&
-      !!subsonicRestUrl(legacySubsonic.serverUrl) && !!legacySubsonic.username && !!legacySubsonic.password;
     // enabledProviders → known providers only; a non-array falls back to the
     // default (online sources, jellyfin off). An explicitly-empty array is
     // respected (operator chose to disable every gateable source).
     const enabledProviders = Array.isArray(partial.enabledProviders)
-      ? [...new Set((partial.enabledProviders as string[])
-          .map((platform) => migrateNavidrome && platform === "navidrome" ? "subsonic" : platform)
-          .filter((platform): platform is GateableProvider =>
-            (GATEABLE_PROVIDERS as readonly string[]).includes(platform)))]
+      ? partial.enabledProviders.filter((p): p is GateableProvider =>
+          (GATEABLE_PROVIDERS as readonly string[]).includes(p as string),
+        )
       : defaults.enabledProviders;
 
     // Strict-coerce the two feature flags exactly like spotify.enabled so a
@@ -504,12 +498,11 @@ export function loadConfig(path: string): BotConfig {
     // anything else (unknown value, disabled source, wrong type, missing) becomes
     // null so defaultPlatform() falls back to the fixed priority order.
     const storedDefault = partial.defaultPlatform as string | null | undefined;
-    const rawDefault = migrateNavidrome && storedDefault === "navidrome" ? "subsonic" : storedDefault;
     const defaultPlatformPref: GateableProvider | null =
-      typeof rawDefault === "string" &&
-      (GATEABLE_PROVIDERS as readonly string[]).includes(rawDefault) &&
-      enabledProviders.includes(rawDefault as GateableProvider)
-        ? (rawDefault as GateableProvider)
+      typeof storedDefault === "string" &&
+      (GATEABLE_PROVIDERS as readonly string[]).includes(storedDefault) &&
+      enabledProviders.includes(storedDefault as GateableProvider)
+        ? (storedDefault as GateableProvider)
         : null;
 
     // Normalize the two numeric QQ bitrates accepted by older settings APIs.
@@ -534,7 +527,7 @@ export function loadConfig(path: string): BotConfig {
       guestMode: gm,
       spotify,
       jellyfin,
-      subsonic: migrateNavidrome ? legacySubsonic : configuredSubsonic,
+      subsonic: configuredSubsonic,
       audioQuality,
       enabledProviders,
       savedQueuesEnabled,

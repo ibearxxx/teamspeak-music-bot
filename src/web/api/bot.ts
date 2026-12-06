@@ -56,7 +56,6 @@ export function createBotRouter(
     hasApiKey: config.jellyfin.apiKey.length > 0,
   });
   const maskedSubsonic = () => ({
-    enabled: isProviderEnabled(config, "subsonic"),
     serverUrl: config.subsonic.serverUrl,
     username: config.subsonic.username,
     hasPassword: config.subsonic.password.length > 0,
@@ -103,9 +102,7 @@ export function createBotRouter(
       ? mergeSubsonicConfig(config.subsonic, sub)
       : undefined;
     const ep = req.body?.enabledProviders;
-    const subsonicEnabled = typeof sub?.enabled === "boolean"
-      ? sub.enabled
-      : Array.isArray(ep) ? ep.includes("subsonic") : isProviderEnabled(config, "subsonic");
+    const subsonicEnabled = Array.isArray(ep) ? ep.includes("subsonic") : isProviderEnabled(config, "subsonic");
     if (subsonic?.serverUrl && !subsonicRestUrl(subsonic.serverUrl)) {
       res.status(400).json({ error: "请输入有效的 Subsonic HTTP(S) 服务器地址" });
       return;
@@ -267,11 +264,6 @@ export function createBotRouter(
     let enabledProviders = Array.isArray(ep)
       ? ep.filter((p: unknown): p is GateableProvider => (GATEABLE_PROVIDERS as readonly string[]).includes(p as string))
       : config.enabledProviders;
-    if (subsonic && typeof sub.enabled === "boolean" && subsonicEnabled !== enabledProviders.includes("subsonic")) {
-      enabledProviders = subsonicEnabled
-        ? [...enabledProviders, "subsonic"]
-        : enabledProviders.filter((provider) => provider !== "subsonic");
-    }
 
     // defaultPlatform (issue #126): the operator-chosen default source for
     // platform-less commands/REST/WebUI calls. Reconciled AFTER enabledProviders

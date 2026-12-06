@@ -169,12 +169,12 @@ interface BotStatus {
   "guestMode": { "enabled": false, "bots": "all", "permissions": { "…": true } },
   "spotify":     { "enabled": false, "clientId": "…", "clientSecret": "…", "backend": "auto", "bitrate": 160, "deviceName": "…" },
   "jellyfin":    { "serverUrl": "…", "authMode": "userpass", "username": "…", "password": "…" },
-  "subsonic":    { "enabled": true, "serverUrl": "https://music.example.com", "username": "…", "password": "…" }
+  "subsonic":    { "serverUrl": "https://music.example.com", "username": "…", "password": "…" }
 }
 // 返回与 GET /settings 相同结构。凭据的设置状态通过 hasClientSecret / hasPassword / hasApiKey 返回。
 ```
 
-`subsonic.enabled` 更新 `enabledProviders` 中的 Subsonic 项。保存或测试时，服务器地址和用户名保持一致即可留空密码以沿用原密码。
+启用状态与 Jellyfin 一样由 `enabledProviders` 控制（`subsonic` 对象本身没有 `enabled` 字段）。启用前会校验服务器地址、用户名和密码齐全。保存或测试时，服务器地址和用户名保持一致即可留空密码以沿用原密码。
 
 ### PUT /api/bot/:id/avatar
 
@@ -259,6 +259,7 @@ ProfileConfig:`{ avatarEnabled, descriptionEnabled, nicknameEnabled, awayStatusE
 | GET | `/bilibili/parts` | `bvid`(BV 号或视频链接) | `{ bvid, title, coverUrl, artist, parts }`(无此视频 404) |
 | GET | `/providers` | — | `{ enabled: Platform[], default: Platform }` |
 | GET | `/subsonic/latest-albums` | `limit`（默认 12，最多 500） | `{ albums }`（按添加时间由新到旧） |
+| GET | `/subsonic/cover` | `id` | 图片二进制（`Content-Type` 为图片类型；取不到返回 404） |
 | GET | `/quality` | — | `{ netease, qq, bilibili, local, kugou, spotify, jellyfin, subsonic }` |
 | POST | `/quality` | `{ quality, platform? }`（能力 `quality`，省略 `platform` 时应用到支持该音质值的音源） | `{ success, quality }` |
 

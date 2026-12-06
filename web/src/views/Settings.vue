@@ -1621,10 +1621,10 @@ const subsonicHasPassword = ref(false);
 const subsonicBusy = ref<'test' | 'save' | null>(null);
 const subsonicMessage = ref<{ text: string; tone: 'ok' | 'warn' } | null>(null);
 
-function applySubsonicConfig(config?: { enabled: boolean; serverUrl: string; username: string; hasPassword: boolean }) {
+function applySubsonicConfig(config?: { serverUrl: string; username: string; hasPassword: boolean }, enabled = false) {
   if (!config) return;
   Object.assign(subsonicForm, {
-    enabled: config.enabled, serverUrl: config.serverUrl, username: config.username, password: '',
+    enabled, serverUrl: config.serverUrl, username: config.username, password: '',
   });
   subsonicHasPassword.value = config.hasPassword;
   subsonicLoaded.value = true;
@@ -1634,18 +1634,24 @@ function applySubsonicConfig(config?: { enabled: boolean; serverUrl: string; use
 async function submitSubsonic(action: 'test' | 'save') {
   subsonicBusy.value = action;
   subsonicMessage.value = null;
-  const settings = { ...subsonicForm };
+  const { enabled, ...connection } = subsonicForm;
   try {
     if (action === 'test') {
-      const { data } = await axios.post('/api/auth/subsonic/test', settings);
+      const { data } = await axios.post('/api/auth/subsonic/test', connection);
       subsonicMessage.value = data.ok
         ? { tone: 'ok', text: ['连接成功', data.serverName, data.version].filter(Boolean).join(' · ') }
         : { tone: 'warn', text: data.error ?? '连接失败' };
       return;
     }
-    const { data } = await axios.post('/api/bot/settings', { subsonic: settings });
-    applySubsonicConfig(data.subsonic);
+    const payload: Record<string, unknown> = { subsonic: connection };
+    if (enabledProvidersLoaded.value) {
+      const others = enabledProviders.value.filter((p) => p !== 'subsonic');
+      payload.enabledProviders = enabled ? [...others, 'subsonic'] : others;
+    }
+    const { data } = await axios.post('/api/bot/settings', payload);
     enabledProviders.value = data.enabledProviders;
+    enabledProvidersLoaded.value = true;
+    applySubsonicConfig(data.subsonic, Array.isArray(data.enabledProviders) && data.enabledProviders.includes('subsonic'));
     defaultPlatformForm.value = data.defaultPlatform ?? '';
     store.lastFetchTime = 0;
     await store.fetchProviders();
@@ -2032,13 +2038,13 @@ async function loadIdleTimeout() {
     applyAdminGroupsFromServer(res.data.adminGroups);
     applySpotifyConfig(res.data.spotify);
     applyJellyfinConfig(res.data.jellyfin);
-    applySubsonicConfig(res.data.subsonic);
-    subsonicLoadFailed.value = !subsonicLoaded.value;
     if (Array.isArray(res.data.enabledProviders)) {
       enabledProviders.value = res.data.enabledProviders;
       jellyfinEnabledForm.value = res.data.enabledProviders.includes('jellyfin');
       enabledProvidersLoaded.value = true;
     }
+    applySubsonicConfig(res.data.subsonic, Array.isArray(res.data.enabledProviders) && res.data.enabledProviders.includes('subsonic'));
+    subsonicLoadFailed.value = !subsonicLoaded.value;
     // null (unset) → "" so the select shows "自动（按优先级）".
     defaultPlatformForm.value = res.data.defaultPlatform ?? '';
   } catch {

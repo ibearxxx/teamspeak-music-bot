@@ -72,34 +72,6 @@ describe("config", () => {
     expect(config).toEqual(getDefaultConfig());
   });
 
-  it("moves a saved Navidrome connection, enablement and default to Subsonic", () => {
-    const path = join(makeTmpDir(), "config.json");
-    const connection = { serverUrl: "http://music.example.com:4533", username: "listener", password: "secret" };
-    writeFileSync(path, JSON.stringify({
-      subsonic: getDefaultConfig().subsonic, navidrome: connection,
-      enabledProviders: ["navidrome"], defaultPlatform: "navidrome",
-    }));
-    const config = loadConfig(path);
-    expect(config.subsonic).toEqual(connection);
-    expect(config).not.toHaveProperty("navidrome");
-    expect(config.enabledProviders).toEqual(["subsonic"]);
-    expect(defaultPlatform(config)).toBe("subsonic");
-  });
-
-  it("keeps an existing Subsonic connection when both sources were configured", () => {
-    const path = join(makeTmpDir(), "config.json");
-    const subsonic = { serverUrl: "https://music.example.com", username: "listener", password: "secret" };
-    writeFileSync(path, JSON.stringify({
-      subsonic, navidrome: { ...subsonic, serverUrl: "http://music.example.com:4533" },
-      enabledProviders: ["navidrome", "subsonic"], defaultPlatform: "navidrome",
-    }));
-    const config = loadConfig(path);
-    expect(config.subsonic).toEqual(subsonic);
-    expect(config).not.toHaveProperty("navidrome");
-    expect(config.enabledProviders).toEqual(["subsonic"]);
-    expect(config.defaultPlatform).toBeNull();
-  });
-
   it("defaults voice ducking to disabled at 30 percent", () => {
     expect(getDefaultConfig().voiceDucking).toEqual({
       enabled: false,
