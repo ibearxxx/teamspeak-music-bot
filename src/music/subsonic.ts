@@ -86,6 +86,8 @@ const STREAM_QUALITIES = {
 } as const;
 type SubsonicQuality = keyof typeof STREAM_QUALITIES;
 
+const QUALITY_LADDER = ["jymaster", "hires", "lossless", "exhigh", "higher", "standard", "direct"] as const;
+
 export function isSubsonicQuality(quality: unknown): quality is SubsonicQuality {
   return typeof quality === "string" && Object.hasOwn(STREAM_QUALITIES, quality);
 }
@@ -289,6 +291,11 @@ export class SubsonicProvider implements MusicProvider {
   }
 
   getQuality(): SubsonicQuality { return this.quality; }
+
+  getFallbackQualities(): SubsonicQuality[] {
+    const at = QUALITY_LADDER.indexOf(this.quality);
+    return at < 0 ? [] : QUALITY_LADDER.slice(at + 1);
+  }
 
   setQuality(quality: string): void {
     if (isSubsonicQuality(quality)) this.quality = quality;

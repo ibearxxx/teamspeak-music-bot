@@ -479,4 +479,14 @@ describe("SubsonicProvider", () => {
     expect(new URL(renewed!.url).searchParams.get("maxBitRate")).toBe("128");
     expect(client.getQuality()).toBe("exhigh");
   });
+
+  it("sweeps every lower quality level when the selected tier is unavailable", () => {
+    const client = new SubsonicProvider({ serverUrl, username: "listener", password });
+    client.setQuality("lossless");
+    expect(client.getFallbackQualities()).toEqual(["exhigh", "higher", "standard", "direct"]);
+    client.setQuality("jymaster");
+    expect(client.getFallbackQualities()).toEqual(["hires", "lossless", "exhigh", "higher", "standard", "direct"]);
+    client.setQuality("direct");
+    expect(client.getFallbackQualities()).toEqual([]);
+  });
 });
